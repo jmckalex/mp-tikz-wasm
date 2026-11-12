@@ -11,7 +11,7 @@ import type { Ghostscript } from './ghostscript.js';
 import { BundleSet, TEXMF_ROOT } from './vfs/bundle.js';
 import { listFiles, mkdirp, writeFileDeep, isUnloadedLazy, ensureLoaded, trackWrites, type EmscriptenFS } from './vfs/lazyfs.js';
 import { scanTexBlocks, scanInputs, type TexBlock } from './tex/scanner.js';
-import { TexBridge, MemorySnippetCache, resolveEngine, canonicalBody, texErrorMessage, texErrorHelp, texLogLine, logLines, logText, type Snippet, type ResolvedEngine, type SnippetCache } from './tex/bridge.js';
+import { TexBridge, MemorySnippetCache, resolveEngine, canonicalBody, texErrorMessage, texErrorHelp, texLogLine, pastEmptyAt79, logLines, logText, type Snippet, type ResolvedEngine, type SnippetCache } from './tex/bridge.js';
 import { parseMetaPostLog } from './diagnostics.js';
 import { parseBibtexLog, parseMakeindexLog } from './texutils.js';
 import { postProcessSvg } from './render/svg.js';
@@ -803,8 +803,9 @@ export function parseTexLogDocument(log: string | Uint8Array, file: string): Dia
     const wl = lines[i].includes(' Warning: ') ? texLogLine(lines, i) : undefined;
     const w = wl && /^(?:LaTeX|Package (\S+)|Class (\S+)) Warning: (.*)$/.exec(wl.text);
     if (wl && w) {
-      let msg = w[3]; let j = wl.last + 1;
-      while (j < lines.length && lines[j].startsWith('(') && /^\([^)]*\) /.test(lines[j])) { const l = texLogLine(lines, j); msg += ' ' + l.text.replace(/^\([^)]*\)\s*/, ''); j = l.last + 1; }
+      const named = (l: string) => l.startsWith('(') && /^\([^)]*\) /.test(l);
+      let msg = w[3]; let j = pastEmptyAt79(lines, wl.last + 1, named);
+      while (j < lines.length && named(lines[j])) { const l = texLogLine(lines, j); msg += ' ' + l.text.replace(/^\([^)]*\)\s*/, ''); j = pastEmptyAt79(lines, l.last + 1, named); }
       const lm = /on input line (\d+)/.exec(msg);
       out.push({ severity: 'warning', source: 'tex', message: logText((w[1] ? w[1] + ': ' : w[2] ? w[2] + ': ' : '') + msg), file, line: lm ? Number(lm[1]) : undefined });
     }

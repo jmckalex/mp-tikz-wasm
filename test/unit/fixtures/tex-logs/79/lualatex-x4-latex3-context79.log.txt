@@ -1,0 +1,15 @@
+
+! Package probe Error: A probe error.
+
+For immediate help type H <return>.
+ ...                                              
+                                                  
+l.12 \probeerr
+              {} word0 word1 word2 word3 word4 word5 word6 word7 word8 word9...
+
+The probe help text.
+
+
+
+
+[1

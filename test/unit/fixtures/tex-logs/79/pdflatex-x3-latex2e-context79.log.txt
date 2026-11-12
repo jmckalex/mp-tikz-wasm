@@ -1,0 +1,17 @@
+
+! LaTeX Error: Environment nosuchenv undefined.
+
+See the LaTeX manual or LaTeX Companion for explanation.
+Type  H <return>  for immediate help.
+ ...                                              
+                                                  
+l.12 \begin{nosuchenv}
+                       word0 word1 word2 word3 word4 word5 word6 word7 word8...
+
+Your command was ignored.
+Type  I <command> <return>  to replace it with another command,
+or  <return>  to continue without it.
+
+
+
+[1

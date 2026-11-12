@@ -79,6 +79,22 @@ bundles are, is the owner's call. MetaPost's `diagnostics.ts` has the same
 (two builds of the same tree differ; the shipped ones were kept); a file copied
 into build/texmf by hand is invisible to kpathsea until ls-R lists it.
 
+**After 0.5.1 (on `latex-doc`, unreleased, 2026-11-12): TeX's 79-byte line in
+`diagnostics`.** Clew-boss asked whether Clew-app's two 79-byte join failures
+(an error at once after a line ending at 79 bytes; the help at once after a
+context line of 79) hit us. They do not, but probing found others, all fixed in
+`src/ts/tex/bridge.ts` and `core.ts`:
+- A line that ends at 79 bytes by itself is followed, at TeX's next line end, by an empty line of TeX's own.
+  - `pastEmptyAt79` reads past it in a package error's or warning's `(name)` lines and in help.
+  - Without that, a `\MessageBreak` there cut the message, the warning (and its line number) or the help, and a LaTeX3 help line of 79 bytes gained a paragraph break.
+- pdfTeX writes one more empty line before an `\errhelp` help (LaTeX's and LaTeX3's errors) when the context's last line is 79 bytes; LuaTeX does not.
+  - Under pdfTeX, LaTeX's error lost its help, and LaTeX3's help began with an empty paragraph.
+  - The help's start tells the engines apart, so no banner is needed.
+- Help lines TeX broke after 79 bytes are joined; a pdfTeX letter at the break gave two U+FFFD.
+- `texLineGoesOn` does not join into a `! ` line.
+
+Tests: `test/unit/tex-log-79.test.ts`, 55 tests on 54 excerpts of real logs (both engines, each case with its control) in `test/unit/fixtures/tex-logs/79`. Each case fails without its own fix.
+
 **Before that (session 14, 2026-10-21): v0.5.0 is released**
 (<https://github.com/jmckalex/mp-tikz-wasm/releases/tag/v0.5.0>, annotated tag
 on d44aeeb, which is `main` and `next`; CI green on `latex-doc`, `next`, `main`

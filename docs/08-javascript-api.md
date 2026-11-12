@@ -134,7 +134,11 @@ log line after 79 bytes, and pdfTeX does so inside a letter: `ü` is two bytes, 
 the end of a line and one at the start of the next, which `texLog`, a decoded string,
 shows as two U+FFFD. To read a message over its lines, join them as bytes and then
 decode, as the library does for `diagnostics`; LuaTeX instead moves a letter that
-would end on the 79th byte or later to the next line. A file passed in `files` is
+would end on the 79th byte or later to the next line. A line can also end at 79
+bytes by itself, and then TeX's next line end (a `\MessageBreak`, the end of a
+help line) writes an empty line of its own, which is not a paragraph break. pdfTeX
+also writes one before a LaTeX error's help when the context's last line is 79
+bytes. `diagnostics` reads past both. A file passed in `files` is
 in `artifacts` when TeX wrote it again (the `.aux` from the second pass on): the
 library watches the engine's opens for writing, and a passed-in file TeX only
 read stays out. So one pass's `artifacts` are the next pass's `files`, for as

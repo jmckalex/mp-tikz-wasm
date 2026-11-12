@@ -197,12 +197,23 @@ export function texErrorMessage(lines: string[], i: number): string {
   const pkg = /^(?:Package|Class) (\S+) Error:/.exec(first);
   if (!pkg) return logText(first);
   const parts = [first.trimEnd()];
-  for (let j = head.last + 1; j < lines.length && lines[j].startsWith(`(${pkg[1]}) `);) {
+  const named = (l: string) => l.startsWith(`(${pkg[1]}) `);
+  for (let j = pastEmptyAt79(lines, head.last + 1, named); j < lines.length && named(lines[j]);) {
     const l = texLogLine(lines, j);
     parts.push(l.text.slice(pkg[1].length + 2).trim());
-    j = l.last + 1;
+    j = pastEmptyAt79(lines, l.last + 1, named);
   }
   return logText(parts.join(' '));
+}
+
+/**
+ * Where the log goes on at lines[j], after the line before it. TeX ends a line of exactly 79 bytes
+ * itself, so the line end that comes next (a \MessageBreak's ^^J, a print_ln) writes an empty line
+ * of its own: j, or the line after that one empty line when `goesOn` takes it. Where a message or
+ * a help ends after 79 bytes, two or more empty lines follow, so one still ends it.
+ */
+export function pastEmptyAt79(lines: string[], j: number, goesOn: (line: string) => boolean): number {
+  return lines[j - 1]?.length === 79 && lines[j] === '' && j + 1 < lines.length && goesOn(lines[j + 1]) ? j + 1 : j;
 }
 
 const utf8 = new TextEncoder();
@@ -237,8 +248,9 @@ export function logText(s: string): string {
  * log line after max_print_line (79) bytes and goes on in the next; LuaTeX, in what it prints from C
  * or Lua (a font's error, luaotfload's messages), after 80. pdfTeX breaks inside a letter; LuaTeX
  * moves a letter of k bytes that would end on byte 79 or later to the next line, so its line has
- * 79 - k to 78. A line can also end at that length by itself, so an empty next line, or one that
- * opens an error's context (`l.N`, `<to be read again>`), is not joined.
+ * 79 - k to 78. A line can also end at that length by itself, so an empty next line, one that
+ * opens an error's context (`l.N`, `<to be read again>`) or an error (`! `, which TeX starts without
+ * a line end when a line has just ended at 79 bytes), is not joined.
  */
 export function texLogLine(lines: string[], i: number): { text: string; last: number } {
   let text = lines[i];
@@ -247,7 +259,7 @@ export function texLogLine(lines: string[], i: number): { text: string; last: nu
 }
 
 function texLineGoesOn(line: string, next: string): boolean {
-  if (next === '' || /^(l\.\d+ |<[^>]+>)/.test(next)) return false;
+  if (next === '' || /^(l\.\d+ |<[^>]+>|! )/.test(next)) return false;
   const n = line.length, b = next.charCodeAt(0) - 0xf700;
   const k = b >= 0xf8 ? 1 : b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;   // the next line's first letter, in bytes
   return n === 79 || n === 80 || (k > 1 && n < 79 && n + k >= 79);
@@ -257,20 +269,36 @@ function texLineGoesOn(line: string, next: string): boolean {
  * The help TeX prints after an error's context: lines (logLines), lines[i] the error, lines[k] the first line after its
  * context. It follows the context at once and ends at an empty line; but a LaTeX3 message's (fontspec's:
  * "For immediate help type H <return>.") opens with an empty line and goes on over paragraphs, each ended
- * by one, to two empty lines. A paragraph break is an empty string.
+ * by one, to two empty lines. A paragraph break is an empty string. A help line TeX broke after 79
+ * bytes is joined (texLogLine), and a line that ended at 79 bytes by itself is followed by an empty
+ * line of TeX's own (pastEmptyAt79), which is not a paragraph break.
  */
 export function texErrorHelp(lines: string[], i: number, k: number, end: number): string[] {
   const help: string[] = [];
-  if (lines[k]?.trim() === '' && lines.slice(i + 1, k).includes('For immediate help type H <return>.')) {
-    for (k++, end = k + 40; k < lines.length && k < end && !/^! |^l\.\d+/.test(lines[k]); k++) {
-      if (lines[k].trim() === '' && (k + 1 >= lines.length || lines[k + 1].trim() === '' || /^! /.test(lines[k + 1]))) break;
-      help.push(lines[k].trim() === '' ? '' : logText(lines[k]));
+  const l3 = lines.slice(i + 1, k).includes('For immediate help type H <return>.');
+  const text = (l: string | undefined) => l !== undefined && l.trim() !== '' && !/^! |^l\.\d+/.test(l);
+  // pdfTeX ends the context before an \errhelp help (LaTeX's, LaTeX3's) with print_ln, which after a
+  // context line of exactly 79 bytes writes an empty line of its own; LuaTeX does not. The help's own
+  // start tells them apart: LaTeX3's opens with one empty line, any other at once.
+  if (/^l\.\d+/.test(lines[k - 2] ?? '') && lines[k - 1]?.length === 79 && lines[k] === ''
+    && (l3 ? lines[k + 1] === '' && text(lines[k + 2]) : text(lines[k + 1]))) k++;
+  if (l3 && lines[k]?.trim() === '') {
+    for (k++, end = k + 40; k < lines.length && k < end && !/^! |^l\.\d+/.test(lines[k]);) {
+      if (lines[k].trim() === '') {
+        if (k + 1 >= lines.length || lines[k + 1].trim() === '' || /^! /.test(lines[k + 1])) break;
+        help.push(''); k++;
+        continue;
+      }
+      const l = texLogLine(lines, k);
+      help.push(logText(l.text));
+      k = pastEmptyAt79(lines, l.last + 1, () => true);
     }
     return help;
   }
-  for (; k < lines.length && k < end; k++) {
-    if (lines[k].trim() === '' || /^! /.test(lines[k]) || /^l\.\d+/.test(lines[k])) break;
-    help.push(logText(lines[k]));
+  while (k < lines.length && k < end && text(lines[k])) {
+    const l = texLogLine(lines, k);
+    help.push(logText(l.text));
+    k = pastEmptyAt79(lines, l.last + 1, text);
   }
   return help;
 }

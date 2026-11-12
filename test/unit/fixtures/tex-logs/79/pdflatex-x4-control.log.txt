@@ -1,0 +1,15 @@
+
+! Package probe Error: A probe error.
+
+For immediate help type H <return>.
+ ...                                              
+                                                  
+l.12 \probeerr
+              {} short
+
+The probe help text.
+
+
+
+
+[1

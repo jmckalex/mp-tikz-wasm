@@ -1,0 +1,8 @@
+
+Package probe Warning: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+(probe)                second part on input line 12.
+
+
+
+[1

@@ -1,0 +1,17 @@
+
+! Package probe Error: A wide help.
+
+For immediate help type H <return>.
+ ...                                              
+                                                  
+l.12 \probelt{l3wide}
+                     
+
+ééééééééééxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxx
+second line.
+
+
+
+
+[1
