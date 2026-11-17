@@ -37,11 +37,18 @@ native_package texk/kpathsea
 for lib in zlib libpng xpdf; do native_package libs/$lib; done
 echo "==> web2c: pdftex (generates the web2c C)"
 native_configure texk/web2c
-native_build texk/web2c pdftex
+# GCC 15 (CI's ubuntu-26.04) compiles C as C23 by default, where bool is a
+# keyword and pdftex0.c's "boolean bool ;" does not compile. web2c's C is C17,
+# so its C compiles get -std=gnu17 after the configured CFLAGS. It is given to
+# make, not configure, so configure's results and the C++ compiles stay as they
+# were, and native-luatex.sh's recorded compiles do not get it. Apple clang
+# already defaults to gnu17.
+W2C_CFLAGS="CFLAGS=$(sed -n 's/^CFLAGS = //p' "$NB/texk/web2c/Makefile") -std=gnu17"
+native_build texk/web2c pdftex "$W2C_CFLAGS"
 ls -l texk/web2c/pdftex texk/web2c/pdftex0.c
 echo "==> native pdftex: $(texk/web2c/pdftex --version | head -1)"
 echo "==> web2c: bibtex (generates bibtex.c and bibtex.h)"
-native_build texk/web2c bibtex
+native_build texk/web2c bibtex "$W2C_CFLAGS"
 echo "==> native bibtex: $(texk/web2c/bibtex --version | head -1)"
 echo "==> makeindexk (generates its c-auto.h)"
 native_package texk/makeindexk
