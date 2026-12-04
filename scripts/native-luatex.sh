@@ -57,7 +57,8 @@ for l in open(log):
     while i < len(toks):
         t = toks[i]
         if t in ('-MT', '-MF', '-o'): i += 2; continue
-        if t in ('-MD', '-MP', '-c', '-g', '-O2', '-fPIC', '-DPIC', '-fno-common', 'SRCPLACEHOLDER') or t.startswith('-W'): i += 1; continue
+        # -std=gnu17 is the native build's (native-texlive.sh); emcc keeps its own default
+        if t in ('-MD', '-MP', '-c', '-g', '-O2', '-std=gnu17', '-fPIC', '-DPIC', '-fno-common', 'SRCPLACEHOLDER') or t.startswith('-W'): i += 1; continue
         if t.endswith('.c'):
             if src is None: src = t
             i += 1; continue

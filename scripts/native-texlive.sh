@@ -28,27 +28,29 @@ if [ ! -f Makefile ]; then
   # The source is named by a relative path on purpose: it ends up in the #line
   # directives of every tangled C file (and so in anything that embeds
   # __FILE__), which keeps the generated sources identical between machines.
+  #
+  # C is configured and compiled as gnu17. GCC 15 (CI's ubuntu-26.04) defaults
+  # to C23, where pdftex0.c's "boolean bool ;" does not compile, and where
+  # configure tests that declare a function with () fail: kpathsea's getcwd
+  # test then defines GETCWD_FORKS, and the wasm build, compiled against the
+  # native c-auto.h, calls a getwd emscripten lacks. The recursion passes
+  # CFLAGS on to every package configured here, also for native-dvisvgm.sh and
+  # native-luatex.sh (which leaves -std=gnu17 out of the compiles it records).
+  # Apple clang already defaults to gnu17. C++ (CXXFLAGS) is untouched.
   ../texlive-source/configure --disable-all-pkgs --enable-pdftex --enable-web2c --without-x --disable-shared \
-    --disable-native-texlive-build --prefix="$REPO/vendor/native-install" > configure.log 2>&1 \
-    || fail "configure" "$NB/configure.log"
+    --disable-native-texlive-build --prefix="$REPO/vendor/native-install" CFLAGS="${CFLAGS:--g -O2} -std=gnu17" \
+    > configure.log 2>&1 || fail "configure" "$NB/configure.log"
 fi
 echo "==> kpathsea and the libraries pdftex links (zlib, libpng, xpdf)"
 native_package texk/kpathsea
 for lib in zlib libpng xpdf; do native_package libs/$lib; done
 echo "==> web2c: pdftex (generates the web2c C)"
 native_configure texk/web2c
-# GCC 15 (CI's ubuntu-26.04) compiles C as C23 by default, where bool is a
-# keyword and pdftex0.c's "boolean bool ;" does not compile. web2c's C is C17,
-# so its C compiles get -std=gnu17 after the configured CFLAGS. It is given to
-# make, not configure, so configure's results and the C++ compiles stay as they
-# were, and native-luatex.sh's recorded compiles do not get it. Apple clang
-# already defaults to gnu17.
-W2C_CFLAGS="CFLAGS=$(sed -n 's/^CFLAGS = //p' "$NB/texk/web2c/Makefile") -std=gnu17"
-native_build texk/web2c pdftex "$W2C_CFLAGS"
+native_build texk/web2c pdftex
 ls -l texk/web2c/pdftex texk/web2c/pdftex0.c
 echo "==> native pdftex: $(texk/web2c/pdftex --version | head -1)"
 echo "==> web2c: bibtex (generates bibtex.c and bibtex.h)"
-native_build texk/web2c bibtex "$W2C_CFLAGS"
+native_build texk/web2c bibtex
 echo "==> native bibtex: $(texk/web2c/bibtex --version | head -1)"
 echo "==> makeindexk (generates its c-auto.h)"
 native_package texk/makeindexk
