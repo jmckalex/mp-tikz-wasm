@@ -1,0 +1,22 @@
+% State set on page two and used on page three, for the page mode: a colour
+% that runs on from page two to page three, a page colour set on page two, a
+% literal header (\special{!...}) and a header file (header=) first given on
+% page two, and a font page two introduces. Page one sets none of them.
+\documentclass{article}
+\usepackage{xcolor}
+\begin{document}
+Page one sets nothing.
+\newpage
+\pagecolor{yellow!30}%
+\special{!/mpwBangTwo { gsave 0 0 0.8 setrgbcolor newpath 0 0 moveto 30 0 rlineto 0 30 rlineto closepath fill grestore } def}%
+\special{header=mpwhead2.pro}%
+Page two introduces \textsl{slanted text}, then turns the text red.
+
+\color{red!70!black}
+\newcount\n \n=0
+\loop Red text that runs on from page two to page three, line \the\n.
+  \advance\n by 1 \ifnum\n<70 \repeat
+
+Page three: \special{" mpwBangTwo}\hspace{2cm}\special{" mpwHeadTwoMark}\hspace{3cm}
+and \textsl{slanted text} again, still red.
+\end{document}

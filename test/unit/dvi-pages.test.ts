@@ -21,7 +21,7 @@ function document(): { bytes: Uint8Array; pageStarts: number[] } {
     b.push(...bop(count0, bops.length > 1 ? bops[bops.length - 2] : -1), ...body, 140);
   };
   page(1, [...fntDef(0, 'cmr10'), 171, 72, 105, ...xxx('papersize=6in,8in'), 141, 141, 143, 10, 142, 142, ...xxx('color push rgb 0 0 1')]);
-  page(2, [171, 65, ...fntDef(1, 'cmbx10'), 172, 66, 141, 132, ...u(1, 4), ...u(2, 4), 142, ...xxx('color pop')], [138, ...xxx('header=x.pro')]);
+  page(2, [171, 65, ...xxx('background rgb 1 1 0'), ...xxx('!/pgtwo 1 def'), ...fntDef(1, 'cmbx10'), 172, 66, 141, 132, ...u(1, 4), ...u(2, 4), 142, ...xxx('color push rgb 1 0 0'), 67], [138, ...xxx('header=x.pro')]);
   page(3, [172, 67, 141, 141, 141, 142, 142, 142]);
   const post = b.length;
   b.push(248, ...u(bops[2], 4), ...PRE.slice(2, 14), ...u(100, 4), ...u(200, 4), 0, 3, 0, 3, ...fntDef(0, 'cmr10'), ...fntDef(1, 'cmbx10'));
@@ -81,6 +81,13 @@ describe('DviPages', () => {
     expect(d2.includes(Buffer.from('color push rgb 0 0 1'))).toBe(true);
     expect(d2.includes(Buffer.from('header=x.pro'))).toBe(true);
     expect(d2.includes(Buffer.from([171, 72, 105]))).toBe(false);
+    // page 3's file keeps what page 2 set, in the order page 2 set it: its lead-in's header, the
+    // background, the literal header, the font and the colour it leaves pushed; not its text
+    const d3 = Buffer.from(dp.pageDvi(3));
+    const two = d3.subarray(d3.indexOf(Buffer.from('header=x.pro')) - 2, walk(dp.pageDvi(3)).post);
+    const order = ['header=x.pro', 'background rgb 1 1 0', '!/pgtwo 1 def', 'cmbx10', 'color push rgb 1 0 0'].map((k) => two.indexOf(Buffer.from(k)));
+    expect(order.every((i, k) => i > (k ? order[k - 1] : -1))).toBe(true);
+    expect(two.subarray(0, two.indexOf(Buffer.from('color push rgb 1 0 0'))).includes(Buffer.from([172, 66]))).toBe(false);
     // the postamble names both fonts defined so far, page 1's and page 2's
     const post = walk(dp.pageDvi(2)).post;
     expect(d2.subarray(post).includes(Buffer.from('cmr10'))).toBe(true);
