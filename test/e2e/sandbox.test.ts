@@ -44,8 +44,8 @@ x\\end{document}`, { output: 'pdf' });
     expect(markers()).toEqual([]);
   }, 60_000);
 
-  it('LuaTeX: no command execution, no sockets, no native libraries, no host files', async () => {
-    const r = await mp.latex(String.raw`\documentclass{article}\begin{document}\directlua{
+  // the same probes for LuaTeX ('lualatex', luatex.wasm) and LuaHBTeX ('luahblatex', luahbtex.wasm)
+  const luaProbes = () => String.raw`\documentclass{article}\begin{document}\directlua{
 local function t(name, f) local ok, a = pcall(f); texio.write_nl('PROBE ' .. name .. '=' .. (ok and tostring(a) or 'error') .. ';') end
 t('shell_escape', function() return status.shell_escape end)
 t('os.execute', function() return os.execute('touch ${marker('execute')}') end)
@@ -60,7 +60,8 @@ t('loadlib', function() return package.loadlib('/usr/lib/libc.so', 'system') end
 t('io.open-read', function() local f = io.open('${secret}'); return f and f:read('*l') end)
 t('io.open-write', function() local acc = ''; for part in ('${dir}'):gmatch('[^/]+') do acc = acc .. '/' .. part; lfs.mkdir(acc) end; return io.open('${marker('ioopen')}', 'w') end)
 t('root', function() local n = {}; for e in lfs.dir('/') do if e ~= '.' and e ~= '..' then table.insert(n, e) end end; table.sort(n); return table.concat(n, ' ') end)
-}x\end{document}`, { engine: 'lualatex', output: 'pdf' });
+}x\end{document}`;
+  const expectLuaSandbox = (r: any) => {
     expect(r.status).toBe('ok');
     const p = probes(r.texLog);
     expect(p).toMatchObject({
@@ -70,6 +71,23 @@ t('root', function() local n = {}; for e in lfs.dir('/') do if e ~= '.' and e ~=
     // the whole tree a document sees: Emscripten's own /dev, /proc, /tmp, /home, and what the host put there
     expect(p.root).toBe('bin dev home proc texmf texmf-var tmp work');
     expect(markers()).toEqual([]);
+  };
+
+  it('LuaTeX: no command execution, no sockets, no native libraries, no host files', async () => {
+    expectLuaSandbox(await mp.latex(luaProbes(), { engine: 'lualatex', output: 'pdf' }));
+  }, 60_000);
+
+  // luahbtex.wasm is luatex.wasm's sources with HarfBuzz added: the same sandbox. Its format is in no
+  // bundle yet, so it runs on the build tree (texmfDir).
+  const hbBuilt = fs.existsSync(path.join(REPO, 'dist/luahbtex.wasm')) && fs.existsSync(path.join(REPO, 'build/texmf/web2c/luahbtex/lualatex.fmt'));
+  it.skipIf(!hbBuilt)('LuaHBTeX: the same as LuaTeX', async () => {
+    const { MetaPost } = await import(path.join(REPO, 'dist/index.js'));
+    const hb = await MetaPost.create({ logLevel: 'silent', texmfDir: path.join(REPO, 'build/texmf') });
+    try {
+      const r = await hb.latex(luaProbes(), { engine: 'luahblatex', output: 'pdf' });
+      expect(r.texLog).toMatch(/^This is LuaHBTeX, /);
+      expectLuaSandbox(r);
+    } finally { hb.dispose(); }
   }, 60_000);
 
   it('MetaPost: no runscript unless the host supplies one, no host files', async () => {

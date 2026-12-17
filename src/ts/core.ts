@@ -930,7 +930,9 @@ function now(): number { return typeof performance !== 'undefined' ? performance
 function ftypeName(t: number): string { return t === MPX_FTYPE_TFM ? 'tfm' : t === MPX_FTYPE_VF ? 'vf' : MP_FTYPE_NAMES[t] ?? String(t); }
 
 /** latex()'s engine names (LatexRunOptions.engine), and the bundle that has each format. */
-const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'luahblatex', 'xelatex', 'xetex', 'auto'];
+// ('luahblatex', opt-in, is known too but not listed: the message for an engine latex() does not
+// know stays as it was)
+const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'xelatex', 'xetex', 'auto'];
 const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-plain', plain: 'tex-plain', dvilualatex: 'luatex', dviluatex: 'luatex', tikz: 'tikz-snapshot', xelatex: 'xetex', xetex: 'xetex' };
 /** Where xetex.wasm finds fontconfig's configuration (the `xetex` bundle's, TeX Live's font
  *  directories) and ICU's data, which TeX Live's xetex has compiled in */
@@ -954,9 +956,9 @@ function noHardLinks(FS: TexModule['FS']): void {
  */
 function noOutputDiagnostic(what: 'DVI' | 'XDV' | 'PDF', exitCode: number, terminal: string, engine: string, fmt: string): Diagnostic {
   if (/^I can't find the format file `[^']*'!$/m.test(terminal)) {
+    if (engine === 'luahblatex') return { severity: 'error', source: 'tex', message: `LuaHBTeX found no format web2c/luahbtex/${fmt}.fmt: no bundle carries it yet; give latex() a texmf tree with it (texmfDir, built by scripts/make-formats.mjs)` };
     if (!LATEX_ENGINES.includes(engine)) return { severity: 'error', source: 'tex', message: `engine '${engine}' is not one of ${LATEX_ENGINES.map((e) => `'${e}'`).join(', ')}: TeX found no format ${fmt}.fmt`,
       help: ["pdfLaTeX is engine 'latex' (with output: 'pdf' for a PDF), LuaLaTeX is 'lualatex' and XeLaTeX is 'xelatex'"] };
-    if (engine === 'luahblatex') return { severity: 'error', source: 'tex', message: `LuaHBTeX found no format web2c/luahbtex/${fmt}.fmt: no bundle carries it yet; give latex() a texmf tree with it (texmfDir, built by scripts/make-formats.mjs)` };
     return { severity: 'error', source: 'tex', message: `TeX found no format ${fmt}.fmt: ${FORMAT_BUNDLE[fmt] ? `the '${FORMAT_BUNDLE[fmt]}' bundle, which has it, is not loaded` : 'no bundle loaded here has it'}` };
   }
   return { severity: 'error', source: 'tex', message: `TeX produced no ${what} (exit ${exitCode})` };
