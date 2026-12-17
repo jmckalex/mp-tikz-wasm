@@ -95,43 +95,78 @@ describe.skipIf(!built)('XeTeX (xetex bundle)', () => {
     expect(r.diagnostics[0]).toMatchObject({ severity: 'error', source: 'tex', message: 'Undefined control sequence.', line: 3 });
   }, 120_000);
 
-  it("keeps fontconfig's font cache between runs, and the PDF does not change", async () => {
+  it("reads fontconfig's font cache in later runs instead of the fonts, and the PDF does not change", async () => {
     // fontconfig writes one cache file per font directory into texmf-var, which the instance
     // carries to its next run. Before the fix it wrote none (link() said EMLINK, and the
     // bundle tree's directory times changed every run), so every run scanned every font again.
+    // What xetex.wasm opens is counted with a hook on its FS.open.
     const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
-    const seen: string[] = [];
-    const warm = await MetaPost.create({ logLevel: 'trace', logger: (r: any) => seen.push(r.message), bundles: [...DEFAULT_BUNDLES, 'xetex', 'opentype', 'otf-fonts'] });
+    const realXetex = (await import(path.join(REPO, 'dist/xetex.mjs'))).default;
+    let fontOpens = 0, cacheWrites = 0;
+    const xetex = async (arg: any) => {
+      const M = await realXetex(arg);
+      const open = M.FS.open;
+      M.FS.open = function (this: unknown, p: unknown, flags: unknown, ...rest: unknown[]) {
+        const name = typeof p === 'string' ? p : '';
+        const writes = typeof flags === 'string' ? /[wa+]/.test(flags) : ((flags as number) & (3 | 64)) !== 0;   // O_WRONLY, O_RDWR, O_CREAT
+        if (/^\/texmf\/fonts\/.*\.(otf|ttf|ttc|otc|pfb)$/i.test(name)) fontOpens++;
+        if (writes && /^\/texmf-var\/fonts\/cache\/.*\.NEW$/.test(name)) cacheWrites++;   // fontconfig writes each cache as <name>.NEW, then renames it (the host's own restore of texmf-var writes the final names)
+        return open.call(this, p, flags, ...rest);
+      };
+      return M;
+    };
+    const warm = await MetaPost.create({ logLevel: 'silent', modules: { xetex }, bundles: [...DEFAULT_BUNDLES, 'xetex', 'opentype', 'otf-fonts'] });
     try {
       const doc = '\\documentclass{article}\n\\usepackage{fontspec}\n\\setmainfont{Latin Modern Roman}\n\\begin{document}\nHello\n\\end{document}\n';
-      const cacheLines = () => seen.filter((m) => /^font cache: \d+ files?, /.test(m));
-      const a = await warm.latex(doc, { engine: 'xelatex', output: 'pdf' });
-      expect(a.status).toBe('ok');
-      const [first] = cacheLines();
-      const files = Number(/^font cache: (\d+) files?/.exec(first)![1]);
-      expect(files).toBeGreaterThan(1);                  // luaotfload's seed and fontconfig's caches
-      const b = await warm.latex(doc, { engine: 'xelatex', output: 'pdf' });
-      expect(cacheLines()).toEqual([first, first]);
-      expect(Buffer.from(b.pdf).equals(Buffer.from(a.pdf))).toBe(true);
+      const run = async () => {
+        fontOpens = 0; cacheWrites = 0;
+        const r = await warm.latex(doc, { engine: 'xelatex', output: 'pdf' });
+        expect(r.status).toBe('ok');
+        return { pdf: Buffer.from(r.pdf), fontOpens, cacheWrites };
+      };
+      const a = await run();
+      expect(a.cacheWrites).toBeGreaterThan(0);             // the scan, written down
+      const b = await run();
+      expect(b.cacheWrites).toBe(0);                        // every cache still valid: nothing rescanned
+      expect(b.fontOpens * 8).toBeLessThan(a.fontOpens);    // only the document's own fonts (21 of 340)
+      expect(b.pdf.equals(a.pdf)).toBe(true);
     } finally { warm.dispose(); }
   }, 120_000);
 
-  it("gives the bundle tree's directories one fixed time, however they are reached", async () => {
-    // fontconfig trusts a cache only while its directory's time is unchanged; the tree is made
-    // afresh, lazily, in every run, so without a fixed time no cache was ever valid
-    const { BundleSet, TREE_TIME_MS } = await import(path.join(REPO, 'dist/vfs/bundle.js'));
+  it("gives each directory of the bundle tree a time fixed by its entries, before and after it is listed", async () => {
+    // fontconfig reads a directory's time, then lists it, and trusts its cache only while the
+    // time is unchanged. The tree is made afresh, lazily, in every run, so the time must not
+    // depend on when, or in what order, a directory and its entries were made; and a directory
+    // that gains an entry (otf-fonts adds lm-math to fonts/opentype/public) must get a new one.
+    const { BundleSet, TREE_TIME_MS, dirTimeMs } = await import(path.join(REPO, 'dist/vfs/bundle.js'));
     const { nodeIO } = await import(path.join(REPO, 'dist/node.js'));
     const { resolveBundleSpecs } = await import(path.join(REPO, 'dist/bundles-config.js'));
-    const set = new BundleSet(await nodeIO());
-    await set.addAll(resolveBundleSpecs(['core', 'opentype'], path.join(REPO, 'dist/bundles/')));
     const factory = (await import(path.join(REPO, 'dist/xetex.mjs'))).default;
-    const M = await factory({ noInitialRun: true, print: () => {}, printErr: () => {} });
-    set.install(M.FS);
-    const time = (p: string) => M.FS.stat(p).mtime.getTime();
+    const io = await nodeIO();
     const dirs = ['/texmf', '/texmf/fonts', '/texmf/fonts/opentype', '/texmf/fonts/opentype/public', '/texmf/fonts/opentype/public/lm'];
-    for (const d of dirs) M.FS.readdir(d);               // looking up and listing makes the entries
-    M.FS.stat('/texmf/fonts/opentype/public/lm/lmroman10-regular.otf');
-    expect(dirs.map(time)).toEqual(dirs.map(() => TREE_TIME_MS));
+    const times = async (bundles: string[]) => {
+      const set = new BundleSet(io);
+      await set.addAll(resolveBundleSpecs(bundles, path.join(REPO, 'dist/bundles/')));
+      const M = await factory({ noInitialRun: true, print: () => {}, printErr: () => {} });
+      set.install(M.FS);
+      const time = (d: string) => M.FS.stat(d).mtime.getTime();
+      return dirs.map((d) => {
+        const before = time(d);                           // as fontconfig does: the time first
+        const names = M.FS.readdir(d).filter((n: string) => n !== '.' && n !== '..' && !(d === '/texmf' && n === 'ls-R'));
+        M.FS.stat(`${d}/${names[0]}`);
+        return { before, after: time(d), expected: dirTimeMs(names) };
+      });
+    };
+    const one = await times(['core', 'opentype']);
+    for (const t of one) {
+      expect([t.before, t.after]).toEqual([t.expected, t.expected]);
+      expect(t.expected % 1000).toBe(0);
+      expect(t.expected).toBeGreaterThanOrEqual(TREE_TIME_MS);
+      expect(t.expected).toBeLessThan(Date.UTC(1970, 0, 15));
+    }
+    const two = await times(['core', 'opentype', 'otf-fonts']);
+    expect(two[3].before).not.toBe(one[3].before);         // fonts/opentype/public gained lm-math
+    expect(two[4].before).toBe(one[4].before);             // fonts/opentype/public/lm did not change
   }, 60_000);
 
   it('names the xetex bundle when it is not loaded', async () => {

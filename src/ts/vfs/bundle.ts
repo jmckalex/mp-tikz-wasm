@@ -29,16 +29,29 @@ export interface BundleIO {
 export const TEXMF_ROOT = '/texmf';
 
 /**
- * The time every directory of the installed tree carries, in ms: 1970-01-02T00:00:00Z.
+ * The earliest time a directory of the installed tree carries, in ms: 1970-01-02T00:00:00Z.
  * MEMFS dates a directory when it is made and again whenever an entry is added, and this
  * tree is made afresh for every run, lazily, as it is read; so a directory's time differed
  * from run to run. fontconfig (xetex.wasm) trusts its cached scan of a directory only while
  * the directory's time is the one it recorded, which is min(time, SOURCE_DATE_EPOCH): no
- * cache ever matched, and every XeTeX run scanned every font again. The tree does not change
- * once installed (index() is computed once), so one fixed time is a true answer, and a time
- * this early is older than any date a document is given.
+ * cache ever matched, and every XeTeX run scanned every font again.
+ *
+ * So each directory's time is fixed by what it holds (dirTimeMs): the same entries, the same
+ * time in every run, and a directory that gains an entry (a bundle added later) gets a new
+ * time, so fontconfig scans it again and keeps its caches of the others. Whole seconds, and
+ * all before 1970-01-15: older than any date a document is given.
  */
 export const TREE_TIME_MS = 86_400_000;
+
+/** A directory's time in the installed tree: TREE_TIME_MS plus up to 2^20 s from a hash (FNV-1a) of its sorted entry names. */
+export function dirTimeMs(names: Iterable<string>): number {
+  let h = 0x811c9dc5;
+  for (const name of [...names].sort()) {
+    for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 0x01000193) >>> 0;
+    h = Math.imul(h ^ 0x2f, 0x01000193) >>> 0;   // a separator, so ['ab'] and ['a', 'b'] differ
+  }
+  return TREE_TIME_MS + (h & 0xfffff) * 1000;
+}
 
 const inWorker = typeof (globalThis as any).WorkerGlobalScope !== 'undefined' && typeof (globalThis as any).importScripts === 'function';
 /** Inside a Worker, post a `fetching` progress event; the main thread's stall watchdog and status text listen for them. */
@@ -177,8 +190,10 @@ export class BundleSet {
   install(FS: EmscriptenFS, root = TEXMF_ROOT): void {
     mkdirp(FS, root);
     const index = this.index();
-    const fixTime = (path: string) => FS.utime?.(path, TREE_TIME_MS, TREE_TIME_MS);   // TREE_TIME_MS
+    const times = this.dirTimes();
+    const fixTime = (path: string, rel: string) => { const t = times(rel); FS.utime?.(path, t, t); };   // dirTimeMs
     const lazyDir = (dirPath: string, rel: string) => {
+      fixTime(dirPath, rel);
       const node = FS.lookupPath(dirPath).node;
       const origOps = node.node_ops;
       const children = index.dirs.get(rel);
@@ -188,12 +203,12 @@ export class BundleSet {
         materialised.add(name);
         const childRel = rel ? `${rel}/${name}` : name;
         const full = `${dirPath}/${name}`;
-        if (index.dirs.has(childRel)) { FS.mkdir(full); fixTime(full); fixTime(dirPath); lazyDir(full, childRel); return true; }
+        if (index.dirs.has(childRel)) { FS.mkdir(full); fixTime(dirPath, rel); lazyDir(full, childRel); return true; }
         const f = this.files.get(childRel);
         if (!f) return false;
         const data = this.cache.get(childRel);
         if (data) FS.writeFile(full, data); else createLazyFile(FS, full, f.size, () => this.fetchSyncFile(f));
-        fixTime(dirPath);
+        fixTime(dirPath, rel);
         return true;
       };
       node.node_ops = {
@@ -207,11 +222,22 @@ export class BundleSet {
     };
     lazyDir(root, '');
     FS.writeFile(`${root}/ls-R`, this.lsRText ??= this.lsR());
-    fixTime(root);
+    fixTime(root, '');
   }
 
   private lsRText?: string;
   private indexCache?: { dirs: Map<string, Set<string>> };
+  private dirTimeCache?: Map<string, number>;
+  /** directory (relative) -> its time in the installed tree, dirTimeMs of its entries, worked out once */
+  private dirTimes(): (rel: string) => number {
+    const index = this.index();
+    const cache = (this.dirTimeCache ??= new Map());
+    return (rel) => {
+      let t = cache.get(rel);
+      if (t === undefined) cache.set(rel, t = dirTimeMs(index.dirs.get(rel) ?? []));
+      return t;
+    };
+  }
   /** directory -> immediate children, for the on-demand tree */
   private index(): { dirs: Map<string, Set<string>> } {
     if (this.indexCache) return this.indexCache;

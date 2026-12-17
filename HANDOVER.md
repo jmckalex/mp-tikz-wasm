@@ -290,11 +290,16 @@ it): its lock is a hard link, which Emscripten's file systems answer with
 EMLINK, and it falls back to a mkdir lock only on EPERM, ENOTSUP or EACCES;
 and the bundle tree is made afresh in every run, so its directory times
 changed and no cache matched. latex() now answers EPERM for link() in XeTeX
-runs (`noHardLinks`, core.ts), and every directory of the installed tree has
-one fixed time (`TREE_TIME_MS`, 1970-01-02, vfs/bundle.ts), older than any
-document date, since fontconfig records min(time, SOURCE_DATE_EPOCH) but
-compares the time itself. A texmfDir tree keeps its real times, so with a
-fixed date its caches still miss. test/e2e/xetex.test.ts checks both.
+runs (`noHardLinks`, core.ts), and each directory of the installed tree has a
+time fixed by its entries (`dirTimeMs`, vfs/bundle.ts: 1970-01-02 plus up to
+2^20 s from a hash of the sorted names), so the same directory has the same
+time in every run, a directory that gains an entry gets a new one (and only
+that directory is scanned again), and every time is older than any document
+date, since fontconfig records min(time, SOURCE_DATE_EPOCH) but compares the
+time itself. A texmfDir tree keeps its real times, so with a fixed date its
+caches still miss. test/e2e/xetex.test.ts counts what xetex.wasm opens and
+writes (no cache written in the second run, under 1/8 of the fonts opened)
+and checks each directory's time before and after it is listed.
 
 ## Where things stand, in one paragraph
 
