@@ -26,6 +26,10 @@ export interface TexRunOptions {
   /** The time TeX sees (\today, \time, the PDF's dates): 'fixed' (default, 2025-01-01, so output is
    *  reproducible), 'now' (the clock, in the local time zone), or an instant in seconds since 1970 (in UTC). */
   date?: 'fixed' | 'now' | number;
+  /** Give the program an empty terminal: a read from it is end of file, never the host's stdin
+   *  (Node) or a prompt() (browser). Metafont waits for the terminal when its command line gives
+   *  it nothing to do; TeX runs here are always in a non-stop mode and leave this off. */
+  noStdin?: boolean;
 }
 
 export interface TexRunResult { exitCode: number; log: string; ms: number; setupMs: number; mainMs: number }
@@ -42,6 +46,7 @@ export async function runTex(factory: TexFactory, opts: TexRunOptions): Promise<
     noInitialRun: true,
     thisProgram: opts.program ?? '/bin/pdftex',
     preRun: [(m: TexModule) => {
+      if (opts.noStdin) (m.FS as any).init(() => null, undefined, undefined);
       m.ENV.TEXMFCNF = '/texmf/web2c';
       // SOURCE_DATE_EPOCH alone dates the PDF; FORCE_SOURCE_DATE makes \year, \month, \day and \time follow
       // it too (in UTC). With neither, the engines read the clock, as a desktop TeX does.

@@ -27,7 +27,7 @@ export type PrefetchKind = 'metapost' | 'latex' | 'lualatex' | 'plain';
 /** How much a run writes to the console; each level includes the ones before it. */
 export type LogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
 /** Who produced a log record: an engine's own output, the bundle loader, or the library itself. */
-export type LogSource = 'metapost' | 'tex' | 'dvisvgm' | 'xdvipdfmx' | 'bibtex' | 'makeindex' | 'dvips' | 'ghostscript' | 'bundle' | 'host';
+export type LogSource = 'metapost' | 'tex' | 'dvisvgm' | 'xdvipdfmx' | 'bibtex' | 'makeindex' | 'dvips' | 'ghostscript' | 'metafont' | 'gftopk' | 'bundle' | 'host';
 export interface LogRecord {
   level: Exclude<LogLevel, 'silent'>;
   source: LogSource;
@@ -101,8 +101,14 @@ export interface MetaPostOptions {
    * when ps2pdf() is called, whatever `ghostscript` and `bundles` say.
    */
   ghostscriptPdfBaseUrl?: string;
+  /**
+   * Where the Metafont kit is (mf.base, and the base's sources mf.ini, plain.mf, modes.mf and
+   * its translation file cp227.tcx, for a dump on first use); default `metafont/` beside index.js.
+   * Fetched only by metafont() and makePk().
+   */
+  metafontBaseUrl?: string;
   /** Pre-loaded Emscripten module factories (e.g. for a single-file build); in-process mode only. */
-  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; ghostscriptPdf?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any> };
+  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; ghostscriptPdf?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any>; mf?: (opts?: Record<string, unknown>) => Promise<any>; gftopk?: (opts?: Record<string, unknown>) => Promise<any> };
   /** Custom bundle I/O (e.g. files embedded in the page); in-process mode only. */
   bundleIO?: { fetch(url: string): Promise<Uint8Array>; fetchSync?: (url: string) => Uint8Array; fetchJson(url: string): Promise<unknown> };
   /** Run in-process instead of in a Web Worker (default: worker in browsers, in-process in Node). */
@@ -174,7 +180,7 @@ export interface RunStats {
 
 export interface Diagnostic {
   severity: 'error' | 'warning';
-  source: 'metapost' | 'tex' | 'bundle' | 'host' | 'bibtex' | 'makeindex' | 'dvips' | 'ghostscript';
+  source: 'metapost' | 'tex' | 'bundle' | 'host' | 'bibtex' | 'makeindex' | 'dvips' | 'ghostscript' | 'metafont' | 'gftopk';
   message: string;
   help?: string[];
   file?: string;
@@ -410,6 +416,109 @@ export interface Ps2pdfResult {
   log: string;
   diagnostics: Diagnostic[];
   stats: { totalMs: number };
+}
+
+// ---- Metafont and GFtoPK (mf.wasm, gftopk.wasm) ------------------------------
+
+/** Which base a Metafont run loads: see MetafontOptions.base. */
+export type MetafontBase = 'auto' | 'prebuilt' | 'dump' | 'none' | Uint8Array;
+
+export interface MetafontOptions {
+  /** mf's command line after the program name, a word per element, as mktexpk's shell splits it:
+   *  ['\\mode:=ljfour;', 'mag:=1+0/600;', 'nonstopmode;', 'input', 'cmr10']. With base 'none',
+   *  an INIMF run (['-ini', ...]). Not -output-directory, and -jobname only as a plain name:
+   *  what mf writes stays in its working directory. */
+  args: string[];
+  /** Files to place in the working directory, where Metafont looks first: a font's sources
+   *  (cmr10.mf, cmbase.mf, roman.mf, ...). They stay on the instance, as latex()'s `files` do,
+   *  until removeFiles. Metafont then looks in the texmf tree's metafont/ and fonts/source/. */
+  files?: Record<string, string | Uint8Array>;
+  /** The base (plain Metafont with modes.mf, `mf.base`): 'auto' (default) the prebuilt one in
+   *  metafont/ beside index.js if the host has it, else 'dump'; 'prebuilt' that one only; 'dump'
+   *  dumped by this instance on its first use, from the kit's mf.ini, plain.mf, modes.mf and
+   *  cp227.tcx, as fmtutil does, and kept; a base's bytes; or 'none'. Both kinds give the same
+   *  bytes (scripts/golden-mf.mjs). */
+  base?: MetafontBase;
+  /** The time Metafont sees, in the GF file's comment ("METAFONT output 2025.01.01:0000", which
+   *  gftopk copies into the PK file) and the transcript: 'fixed' (default, 2025-01-01T00:00:00Z),
+   *  'now', or an instant. */
+  date?: 'fixed' | 'now' | Date | number;
+}
+
+export interface MetafontResult {
+  /** 'ok'; 'warning' for errors mktexpk accepts (strange paths, bad pos, angle(0,0)) after which
+   *  Metafont still wrote its files; 'error' for any other error, or no base. */
+  status: Status;
+  exitCode: number;
+  /** What mf wrote in its working directory, by name: the GF (cmr10.600gf), the TFM, the
+   *  transcript (.log); mf.base after an INIMF run. */
+  outputs: Record<string, Uint8Array>;
+  /** What Metafont printed on the terminal. */
+  log: string;
+  diagnostics: Diagnostic[];
+  stats: { totalMs: number; mfMs: number; baseMs?: number };
+}
+
+export interface GftopkOptions {
+  /** The GF file: a metafont() output. */
+  gf: Uint8Array;
+  /** Its name, which says the resolution: 'cmr10.600gf' (the default name is 'font.gf'). */
+  gfName?: string;
+  /** The PK file's name; default the GF's with 'pk' for 'gf' (cmr10.600pk). */
+  pkName?: string;
+  /** More options, before the files: ['-v']. */
+  args?: string[];
+}
+
+export interface GftopkResult {
+  status: Status;
+  exitCode: number;
+  pk: Uint8Array | null;
+  pkName: string;
+  log: string;
+  diagnostics: Diagnostic[];
+  stats: { totalMs: number };
+}
+
+export interface MakePkOptions {
+  /** The font's name: 'cmr10'. Its sources in `files`, or in the texmf tree. */
+  font: string;
+  /** The Metafont mode: 'ljfour'. Omitted or 'default': guessed from bdpi as mktexpk does (600:
+   *  ljfour, 300: cx, ...). A mode whose resolution is not bdpi is dropped for the guess, as there. */
+  mode?: string;
+  /** The resolution to make the font at, as mktexpk's --dpi: already a true magstep where one is
+   *  meant (657 for magstep 0.5 at 600; kpseMagstepFix gives it). */
+  dpi: number;
+  /** The mode's resolution, as mktexpk's --bdpi: 600. */
+  bdpi: number;
+  /** mktexpk's --mag; default the one kpathsea passes it (1+57/600 for 657 at 600: maketexMag). */
+  mag?: string;
+  files?: Record<string, string | Uint8Array>;
+  base?: MetafontBase;
+  date?: 'fixed' | 'now' | Date | number;
+}
+
+export interface MakePkResult {
+  /** As mktexpk ends: 'ok', 'warning' (errors it accepts), 'error' (it would fail). */
+  status: Status;
+  font: string;
+  mode: string;
+  dpi: number;
+  mag: string;
+  /** Metafont's command line, as mktexpk runs it after `mf-nowin -progname=mf`. */
+  command: string[];
+  gfName: string;
+  gf: Uint8Array | null;
+  /** mktexpk's file name for it: cmr10.600pk. */
+  pkName: string;
+  pk: Uint8Array | null;
+  tfm: Uint8Array | null;
+  /** Metafont's transcript (cmr10.log). */
+  log: string;
+  /** What gftopk printed. */
+  gftopkLog: string;
+  diagnostics: Diagnostic[];
+  stats: { totalMs: number; mfMs: number; gftopkMs: number; baseMs?: number };
 }
 
 /** The bundle manifest format (docs/06 §3). Paths are relative to the texmf root. */

@@ -17,7 +17,8 @@ import { parseBibtexLog, parseMakeindexLog, parseDvipsLog } from './texutils.js'
 import { ps2pdfArgs } from './ps2pdf.js';
 import { postProcessSvg } from './render/svg.js';
 import { Logger, silentLogger, ms, plural } from './logger.js';
-import type { MetaPostOptions, RunOptions, RunResult, FigureResult, Diagnostic, RunStats, Figure, OutputFormat, ProgressEvent, LatexRunOptions, LatexResult, BibtexOptions, MakeindexOptions, ToolResult, Status, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult } from './types.js';
+import type { MetaPostOptions, RunOptions, RunResult, FigureResult, Diagnostic, RunStats, Figure, OutputFormat, ProgressEvent, LatexRunOptions, LatexResult, BibtexOptions, MakeindexOptions, ToolResult, Status, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult, MetafontOptions, MetafontResult, MetafontBase, GftopkOptions, GftopkResult, MakePkOptions, MakePkResult } from './types.js';
+import { MF_BASE, MF_BASE_DIR, MF_BASE_SOURCES, MF_TCX, mfEnv, maketexMag, guessMode, mfCommand, mfModeCheck, MKTEXPK_ACCEPTED, parseMetafontLog, dumpMetafontBase } from './metafont.js';
 
 /** TEXMFVAR in the bundled texmf.cnf — where luaotfload keeps its font cache. */
 const TEXMF_VAR = '/texmf-var';
@@ -67,7 +68,7 @@ const DEFAULT_EXT: Record<number, string> = {
   [MpFtype.fontmap]: '.map', [MpFtype.encoding]: '.enc', [MPX_FTYPE_TFM]: '.tfm', [MPX_FTYPE_VF]: '.vf',
 };
 
-export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx' | 'dvips';
+export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx' | 'dvips' | 'mf' | 'gftopk';
 
 export interface CoreEnv {
   mplibFactory: MplibFactory;
@@ -83,6 +84,9 @@ export interface CoreEnv {
   /** bibtex.wasm, makeindex.wasm, dvips.wasm, and xetex.wasm with its PDF driver xdvipdfmx.wasm (engine
    *  'xelatex' / 'xetex'), loaded on first use; undefined if this build has none */
   tools?: (name: ToolName) => Promise<TexFactory | undefined>;
+  /** A file of the Metafont kit (dist/metafont/: mf.base, mf.ini, plain.mf, modes.mf, cp227.tcx),
+   *  fetched by the host; null when it has none */
+  metafontKit?: (name: string) => Promise<Uint8Array | null>;
   /** bundles merged into /texmf (browser, or Node without texmfDir) */
   bundles?: BundleSet;
   /** Node: real directory mounted at /texmf with NODEFS */
@@ -736,6 +740,226 @@ export class MetaPostCore {
     const out = ps as Uint8Array | null;
     this.logger.info('host', `dvips ${job}.dvi${o.page ? ` page ${o.page}` : ''}: ${status}${r.exitCode ? ` (exit ${r.exitCode})` : ''}, ${out ? `${out.length}-byte PostScript` : 'no PostScript'} in ${ms(totalMs)}`);
     return { status, exitCode: r.exitCode, ps: out, log: r.log, diagnostics, stats: { totalMs } };
+  }
+
+  // ---- Metafont and GFtoPK ---------------------------------------------------
+
+  /** The prebuilt mf.base, once fetched (null: the host has none), and the one this instance dumped. */
+  private mfPrebuilt?: Uint8Array | null;
+  private mfDumped?: Uint8Array;
+
+  /** The base a run loads, as MetafontOptions.base says: fetched or dumped on first use, then kept. */
+  private async metafontBase(want: MetafontBase): Promise<{ bytes: Uint8Array | null; from: string; ms: number; error?: string }> {
+    const t0 = now();
+    if (want instanceof Uint8Array) return { bytes: want, from: 'given', ms: 0 };
+    if (want === 'none') return { bytes: null, from: 'none', ms: 0 };
+    if (want === 'prebuilt' || want === 'auto') {
+      if (this.mfPrebuilt === undefined) {
+        this.mfPrebuilt = (await this.env.metafontKit?.(MF_BASE).catch(() => null)) ?? null;
+        this.logger.trace('host', `metafont: prebuilt ${MF_BASE} ${this.mfPrebuilt ? `${this.mfPrebuilt.length} bytes` : 'not available'}`);
+      }
+      if (this.mfPrebuilt) return { bytes: this.mfPrebuilt, from: 'prebuilt', ms: now() - t0 };
+      if (want === 'prebuilt') return { bytes: null, from: 'prebuilt', ms: now() - t0, error: `the prebuilt ${MF_BASE} is not available (metafontBaseUrl)` };
+    }
+    if (!this.mfDumped) {
+      const factory = await this.env.tools?.('mf');
+      if (!factory) return { bytes: null, from: 'dump', ms: now() - t0, error: 'mf.wasm is not available in this build' };
+      const kit: Record<string, Uint8Array | null> = {};
+      for (const n of [...MF_BASE_SOURCES, MF_TCX]) kit[n] = (await this.env.metafontKit?.(n).catch(() => null)) ?? null;
+      const d = await dumpMetafontBase(factory, kit, { setup: (M) => this.installTexmf(M.FS, M.NODEFS), onLine: (l) => this.logger.debug('metafont', l) });
+      this.logger.info('host', `metafont: ${d.base ? `dumped ${MF_BASE}, ${d.base.length} bytes, in ${ms(d.ms)}` : `no ${MF_BASE}: ${d.error}`}`);
+      if (!d.base) return { bytes: null, from: 'dump', ms: now() - t0, error: d.error };
+      this.mfDumped = d.base;
+    }
+    return { bytes: this.mfDumped, from: 'dump', ms: now() - t0 };
+  }
+
+  /** One mf.wasm run in /work, the base in MF_BASE_DIR: what it wrote there comes back. */
+  private async runMetafont(factory: TexFactory, args: string[], base: Uint8Array | null, date: 'fixed' | 'now' | number | undefined) {
+    const outputs: Record<string, Uint8Array> = {};
+    let wrote = new Set<string>();
+    const r = await runTex(factory, {
+      program: '/bin/mf',
+      args,
+      date,
+      noStdin: true,
+      env: mfEnv(),
+      setup: (M) => {
+        mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); this.copyUserFiles(M);
+        mkdirp(M.FS, MF_BASE_DIR);
+        if (base) M.FS.writeFile(`${MF_BASE_DIR}/${MF_BASE}`, base);
+        M.FS.chdir('/work'); wrote = trackWrites(M.FS);
+      },
+      collect: (M) => {
+        for (const p of wrote) {
+          if (!p.startsWith('/work/')) continue;
+          try { outputs[p.slice('/work/'.length)] = M.FS.readFile(p, { encoding: 'binary' }) as Uint8Array; } catch { /* ignore */ }
+        }
+      },
+      onLine: (l) => { this.env.onLog?.(l); this.logger.debug('metafont', l); },
+    });
+    // the transcript has the errors after it was opened, the terminal those before it too (Metafont opens it
+    // with the first input file, or when it stops); in batchmode only the transcript has them: the longer list
+    const transcript = Object.entries(outputs).find(([n]) => n.endsWith('.log'))?.[1];
+    const fromLog = transcript ? parseMetafontLog(new TextDecoder().decode(transcript)) : [];
+    const fromTerminal = parseMetafontLog(r.log);
+    const diagnostics = fromTerminal.length > fromLog.length ? fromTerminal : fromLog;
+    for (const d of diagnostics) if (MKTEXPK_ACCEPTED.some((re) => re.test(`! ${d.message}`))) d.severity = 'warning';
+    if (r.exitCode !== 0 && !diagnostics.some((d) => d.severity === 'error') && !diagnostics.length) {
+      const said = r.log.split('\n').filter((l) => l.trim() && !/^This is METAFONT/.test(l)).slice(-3).join(' ');
+      diagnostics.push({ severity: 'error', source: 'metafont', message: said || `mf failed (exit ${r.exitCode})` });
+    }
+    const status: Status = diagnostics.some((d) => d.severity === 'error') ? 'error' : diagnostics.length ? 'warning' : 'ok';
+    return { status, exitCode: r.exitCode, outputs, log: r.log, transcript: transcript ? new TextDecoder().decode(transcript) : '', diagnostics, ms: r.ms };
+  }
+
+  private static epoch(date: 'fixed' | 'now' | Date | number | undefined, what: string): 'fixed' | 'now' | number | undefined {
+    const d = date instanceof Date ? date.getTime() / 1000 : typeof date === 'number' ? date / 1000 : date;
+    if (typeof d === 'number' && !Number.isFinite(d)) throw new Error(`mp-tikz-wasm: ${what}(): date is not a valid time`);
+    return d;
+  }
+
+  /**
+   * Metafont (mf.wasm: mf-nowin 2.71828182, TeX Live 2025) with the given command line, in a fresh
+   * module: its working directory has the instance's files (a font's sources), the base is loaded
+   * from MF_BASE_DIR. What it wrote there (GF, TFM, transcript; a base after -ini) comes back.
+   */
+  async metafont(o: MetafontOptions): Promise<MetafontResult> {
+    const t0 = now();
+    if (!Array.isArray(o?.args) || o.args.some((a) => typeof a !== 'string')) throw new Error('mp-tikz-wasm: metafont(): args must be an array of strings');
+    // what mf writes goes in its working directory; a job name with a directory, or an output directory, would put
+    // the transcript and the fonts anywhere, also in a texmfDir mounted from the host (openout_any does not cover them)
+    if (o.args.some((a) => /^--?output-directory\b/.test(a))) throw new Error('mp-tikz-wasm: metafont(): -output-directory is not allowed; what mf writes comes back in outputs');
+    for (const a of o.args) {
+      const m = /^--?jobname(?:=(.*))?$/.exec(a);
+      if (m && !(m[1] && /^[^/\\]+$/.test(m[1]) && m[1] !== '..')) throw new Error('mp-tikz-wasm: metafont(): -jobname must be a plain name (-jobname=NAME), without a directory');
+    }
+    const factory = await this.env.tools?.('mf');
+    if (!factory) throw new Error('mp-tikz-wasm: mf.wasm is not available in this build');
+    if (o.files) this.addFiles(o.files);
+    const date = MetaPostCore.epoch(o.date, 'metafont');
+    this.progress({ phase: 'running', detail: 'metafont' });
+    const ini = o.args.some((a) => /^--?ini$/.test(a));
+    const b = ini ? { bytes: null, from: 'none', ms: 0 } as { bytes: Uint8Array | null; from: string; ms: number; error?: string } : await this.metafontBase(o.base ?? 'auto');
+    if (b.error) {
+      const diagnostics: Diagnostic[] = [{ severity: 'error', source: 'metafont', message: `no base for Metafont: ${b.error}` }];
+      this.report(diagnostics);
+      return { status: 'error', exitCode: -1, outputs: {}, log: '', diagnostics, stats: { totalMs: now() - t0, mfMs: 0, baseMs: b.ms } };
+    }
+    const r = await this.runMetafont(factory, o.args, b.bytes, date);
+    const totalMs = now() - t0;
+    this.report(r.diagnostics);
+    this.logger.info('host', `metafont ${o.args.join(' ')}: ${r.status}${r.exitCode ? ` (exit ${r.exitCode})` : ''}, ${plural(Object.keys(r.outputs).length, 'file')} in ${ms(totalMs)}${b.from !== 'none' ? ` (base ${b.from})` : ''}`);
+    return { status: r.status, exitCode: r.exitCode, outputs: r.outputs, log: r.log, diagnostics: r.diagnostics, stats: { totalMs, mfMs: r.ms, ...(b.ms ? { baseMs: b.ms } : {}) } };
+  }
+
+  /** One gftopk.wasm run, as mktexpk makes it: `gftopk ./NAME.DPIgf NAME.DPIpk`. */
+  private async runGftopk(factory: TexFactory, gf: Uint8Array, gfName: string, pkName: string, args: string[]) {
+    let pk: Uint8Array | null = null;
+    const r = await runTex(factory, {
+      program: '/bin/gftopk',
+      args: [...args, `./${gfName}`, pkName],
+      noStdin: true,
+      setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); M.FS.writeFile(`/work/${gfName}`, gf); M.FS.chdir('/work'); },
+      collect: (M) => { try { pk = M.FS.readFile(`/work/${pkName}`, { encoding: 'binary' }) as Uint8Array; } catch { pk = null; } },
+      onLine: (l) => { this.env.onLog?.(l); this.logger.debug('gftopk', l); },
+    });
+    const out = pk as Uint8Array | null;
+    const diagnostics: Diagnostic[] = [];
+    if (r.exitCode !== 0 || !out || !out.length) {
+      const said = r.log.split('\n').filter((l) => l.trim() && !/^This is GFtoPK/.test(l)).slice(-3).join(' ');
+      diagnostics.push({ severity: 'error', source: 'gftopk', message: said || `gftopk failed (exit ${r.exitCode})` });
+    }
+    return { exitCode: r.exitCode, pk: diagnostics.length ? null : out, log: r.log, diagnostics, ms: r.ms };
+  }
+
+  /** GFtoPK (gftopk.wasm, 2.4) on a GF file: its PK file. A fresh module each time. */
+  async gftopk(o: GftopkOptions): Promise<GftopkResult> {
+    const t0 = now();
+    if (!(o?.gf instanceof Uint8Array)) throw new Error('mp-tikz-wasm: gftopk(): gf must be a Uint8Array');
+    const gfName = o.gfName ?? 'font.gf';
+    const pkName = o.pkName ?? (/gf$/.test(gfName) ? gfName.replace(/gf$/, 'pk') : `${gfName}.pk`);
+    for (const n of [gfName, pkName]) if (!/^[^/\\\s]+$/.test(n) || n.startsWith('-')) throw new Error(`mp-tikz-wasm: gftopk(): '${n}' is not a plain file name`);
+    const factory = await this.env.tools?.('gftopk');
+    if (!factory) throw new Error('mp-tikz-wasm: gftopk.wasm is not available in this build');
+    this.progress({ phase: 'running', detail: 'gftopk' });
+    const r = await this.runGftopk(factory, o.gf, gfName, pkName, o.args ?? []);
+    const status: Status = r.diagnostics.length ? 'error' : 'ok';
+    const totalMs = now() - t0;
+    this.report(r.diagnostics);
+    this.logger.info('host', `gftopk ${gfName}: ${status}, ${r.pk ? `${r.pk.length}-byte ${pkName}` : 'no PK'} in ${ms(totalMs)}`);
+    return { status, exitCode: r.exitCode, pk: r.pk, pkName, log: r.log, diagnostics: r.diagnostics, stats: { totalMs } };
+  }
+
+  /**
+   * A PK font from its Metafont sources, as TeX Live's mktexpk makes it (metafont.ts): the mode
+   * checked against bdpi (and dropped for a guess if it does not match), Metafont run with
+   * `\mode:=MODE; mag:=MAG; nonstopmode; input FONT`, the errors mktexpk accepts accepted, then
+   * `gftopk ./FONT.DPIgf FONT.DPIpk`. The GF and TFM come back too.
+   */
+  async makePk(o: MakePkOptions): Promise<MakePkResult> {
+    const t0 = now();
+    if (typeof o?.font !== 'string' || !/^[^/\\\s;]+$/.test(o.font) || o.font.startsWith('-')) throw new Error('mp-tikz-wasm: makePk(): font must be a plain font name');
+    for (const k of ['dpi', 'bdpi'] as const) if (!(Number.isInteger(o[k]) && o[k] > 0)) throw new Error(`mp-tikz-wasm: makePk(): ${k} must be a whole number above 0`);
+    if (o.mode !== undefined && !/^[A-Za-z0-9_]+$/.test(o.mode)) throw new Error('mp-tikz-wasm: makePk(): mode must be a Metafont mode name');
+    if (o.mag !== undefined && !/^[^\s;]+$/.test(o.mag)) throw new Error('mp-tikz-wasm: makePk(): mag must be one Metafont expression without spaces');
+    const mfFactory = await this.env.tools?.('mf');
+    const pkFactory = await this.env.tools?.('gftopk');
+    if (!mfFactory || !pkFactory) throw new Error(`mp-tikz-wasm: ${mfFactory ? 'gftopk' : 'mf'}.wasm is not available in this build`);
+    if (o.files) this.addFiles(o.files);
+    const date = MetaPostCore.epoch(o.date, 'makePk');
+    const { font, dpi, bdpi } = o;
+    const mag = o.mag ?? maketexMag(dpi, bdpi);
+    const gfName = `${font}.${dpi}gf`, pkName = `${font}.${dpi}pk`;
+    const diagnostics: Diagnostic[] = [];
+    let mode = o.mode ?? '';
+    const result = (status: Status, rest: Partial<MakePkResult> & { mfMs?: number; gftopkMs?: number; baseMs?: number }): MakePkResult => {
+      const totalMs = now() - t0;
+      this.report(diagnostics);
+      this.logger.info('host', `makePk ${font} ${mode || '?'} ${dpi}/${bdpi}: ${status}${rest.pk ? `, ${rest.pk.length}-byte ${pkName}` : ', no PK'} in ${ms(totalMs)}`);
+      return {
+        status, font, mode, dpi, mag, command: rest.command ?? [], gfName, gf: rest.gf ?? null, pkName, pk: rest.pk ?? null, tfm: rest.tfm ?? null,
+        log: rest.log ?? '', gftopkLog: rest.gftopkLog ?? '', diagnostics,
+        stats: { totalMs, mfMs: rest.mfMs ?? 0, gftopkMs: rest.gftopkMs ?? 0, ...(rest.baseMs ? { baseMs: rest.baseMs } : {}) },
+      };
+    };
+    this.progress({ phase: 'running', detail: 'metafont' });
+    const b = await this.metafontBase(o.base ?? 'auto');
+    if (b.error) { diagnostics.push({ severity: 'error', source: 'metafont', message: `no base for Metafont: ${b.error}` }); return result('error', { baseMs: b.ms }); }
+    let mfMs = 0;
+    // mktexpk: "Check that $BDPI and $MODE are consistent; if not, ignore the mode and hope we can
+    // correctly guess it from bdpi" (its awk takes the field after `DPI=` from every such line)
+    if (mode && mode !== 'default') {
+      const chk = await this.runMetafont(mfFactory, mfModeCheck(mode), b.bytes, date);
+      mfMs += chk.ms;
+      const said = chk.log.split('\n').filter((l) => /DPI=/.test(l)).map((l) => l.trim().split(/\s+/)[1] ?? '').join('\n');
+      if (said !== String(bdpi)) {
+        diagnostics.push({ severity: 'warning', source: 'metafont', message: `mismatched mode ${mode} and resolution ${bdpi}; ignoring mode (as mktexpk does)` });
+        mode = '';
+      }
+    }
+    if (!mode || mode === 'default') {
+      const g = guessMode(bdpi);
+      if (!g) { diagnostics.push({ severity: 'error', source: 'metafont', message: `can't guess a mode for ${bdpi} dpi devices; give one` }); return result('error', { mfMs, baseMs: b.ms }); }
+      mode = g;
+    }
+    const command = mfCommand(mode, mag, font);
+    const r = await this.runMetafont(mfFactory, command, b.bytes, date);
+    mfMs += r.ms;
+    diagnostics.push(...r.diagnostics);
+    const gf = r.outputs[gfName] ?? null, tfm = r.outputs[`${font}.tfm`] ?? null;
+    const base = { command, gf, tfm, log: r.transcript, mfMs, baseMs: b.ms };
+    // mktexpk fails after any error but those, whatever Metafont wrote
+    if (r.exitCode !== 0 && r.diagnostics.some((d) => d.severity === 'error')) return result('error', base);
+    if (!gf) {
+      const other = Object.keys(r.outputs).find((n) => /gf$/.test(n));
+      diagnostics.push({ severity: 'error', source: 'metafont', message: other ? `Metafont wrote ${other}, not ${gfName}: mode ${mode} at mag ${mag} is not ${dpi} dpi` : `Metafont wrote no ${gfName}` });
+      return result('error', base);
+    }
+    const k = await this.runGftopk(pkFactory, gf, gfName, pkName, []);
+    diagnostics.push(...k.diagnostics);
+    const status: Status = !k.pk ? 'error' : diagnostics.some((d) => d.severity === 'error') ? 'error' : diagnostics.length ? 'warning' : 'ok';
+    return result(status, { ...base, pk: k.pk, gftopkLog: k.log, gftopkMs: k.ms });
   }
 
   /**

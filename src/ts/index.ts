@@ -2,7 +2,7 @@
  * mp-tikz-wasm — public API (docs/08). `MetaPost.create()` starts a Web
  * Worker in browsers and runs in-process in Node (or when `worker: false`).
  */
-import type { MetaPostOptions, RunOptions, RunResult, ProgressEvent, BundleName, LatexRunOptions, LatexResult, PrefetchKind, LogLevel, LogRecord, BibtexOptions, MakeindexOptions, ToolResult, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult } from './types.js';
+import type { MetaPostOptions, RunOptions, RunResult, ProgressEvent, BundleName, LatexRunOptions, LatexResult, PrefetchKind, LogLevel, LogRecord, BibtexOptions, MakeindexOptions, ToolResult, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult, MetafontOptions, MetafontResult, GftopkOptions, GftopkResult, MakePkOptions, MakePkResult } from './types.js';
 import { MetaPostCore, type ToolName } from './core.js';
 import { Logger, DEFAULT_LOG_LEVEL, LOG_LEVELS, isLogLevel, consoleSink } from './logger.js';
 import { BundleSet, browserIO } from './vfs/bundle.js';
@@ -21,6 +21,8 @@ export { DEFAULT_BUNDLES } from './bundles-config.js';
 export { figureHash, figureName, figureDocument, extractFigures, renderFigure, wrapTikz, wrapMetaPost, makeZip, FIGURE_FILE } from './figures.js';
 export type { FigureKind, FigureRequest, FigureResult, SavedFigure, FoundFigure } from './figures.js';
 export { DviPages, DviError } from './dvi-pages.js';
+// mktexpk's arithmetic, for hosts that run mf and gftopk themselves (docs/08, Metafont)
+export { kpseMagstep, kpseMagstepFix, maketexMag, guessMode, mfCommand, mfEnv, MF_BASE_ARGS } from './metafont.js';
 
 type Listener = (e: any) => void;
 
@@ -32,6 +34,9 @@ interface Backend {
   makeindex(options: MakeindexOptions): Promise<ToolResult>;
   dvips(options: DvipsOptions): Promise<DvipsResult>;
   ps2pdf(options: Ps2pdfOptions): Promise<Ps2pdfResult>;
+  metafont(options: MetafontOptions): Promise<MetafontResult>;
+  gftopk(options: GftopkOptions): Promise<GftopkResult>;
+  makePk(options: MakePkOptions): Promise<MakePkResult>;
   addFiles(files: Record<string, string | Uint8Array>): Promise<void>;
   removeFiles(names?: string[]): Promise<void>;
   clearCache(): Promise<void>;
@@ -89,8 +94,11 @@ class InProcessBackend implements Backend {
       if (!f) toolFactories.set(name, f = o.modules?.[name] ? Promise.resolve(o.modules[name]) : import(/* @vite-ignore */ new URL(`./${name}.mjs`, here).href).then((m) => m.default, () => undefined));
       return f;
     };
+    // the Metafont kit (dist/metafont/): fetched by metafont() and makePk() only
+    const mfKitBase = o.metafontBaseUrl ?? new URL('./metafont/', here).href;
+    const metafontKit = (name: string) => io.fetch(new URL(name, mfKitBase.endsWith('/') ? mfKitBase : mfKitBase + '/').href).catch(() => null);
     this.core = new MetaPostCore({
-      mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, ghostscriptPdf, tools, bundles: this.bundles, texmfDir, options: o, logger: this.logger,
+      mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, ghostscriptPdf, tools, metafontKit, bundles: this.bundles, texmfDir, options: o, logger: this.logger,
       onProgress: (e) => this.emit('progress', e),
       onLog: (l) => this.emit('log', l),
     });
@@ -103,6 +111,9 @@ class InProcessBackend implements Backend {
   makeindex(options: MakeindexOptions) { return this.core.makeindex(options); }
   dvips(options: DvipsOptions) { return this.core.dvips(options); }
   ps2pdf(options: Ps2pdfOptions) { return this.core.ps2pdf(options); }
+  metafont(options: MetafontOptions) { return this.core.metafont(options); }
+  gftopk(options: GftopkOptions) { return this.core.gftopk(options); }
+  makePk(options: MakePkOptions) { return this.core.makePk(options); }
   async addFiles(files: Record<string, string | Uint8Array>) { this.core.addFiles(files); }
   async removeFiles(names?: string[]) { this.core.removeFiles(names); }
   async clearCache() { this.core.clearCache(); }
@@ -187,6 +198,9 @@ class WorkerBackend implements Backend {
   makeindex(options: MakeindexOptions) { return this.call<ToolResult>('makeindex', { options }); }
   dvips(options: DvipsOptions) { return this.call<DvipsResult>('dvips', { options }); }
   ps2pdf(options: Ps2pdfOptions) { return this.call<Ps2pdfResult>('ps2pdf', { options }); }
+  metafont(options: MetafontOptions) { return this.call<MetafontResult>('metafont', { options }); }
+  gftopk(options: GftopkOptions) { return this.call<GftopkResult>('gftopk', { options }); }
+  makePk(options: MakePkOptions) { return this.call<MakePkResult>('makePk', { options }); }
   addFiles(files: Record<string, string | Uint8Array>) { return this.call<void>('addFiles', { files }); }
   removeFiles(names?: string[]) { return this.call<void>('removeFiles', { names }); }
   clearCache() { return this.call<void>('clearCache'); }
@@ -301,6 +315,19 @@ export class MetaPost {
    * 'error' result says so.
    */
   ps2pdf(options: Ps2pdfOptions): Promise<Ps2pdfResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.ps2pdf(options), 'ps2pdf'), 'ps2pdf')); }
+  /**
+   * Metafont (mf.wasm: mf-nowin, TeX Live 2025) with a command line, in a fresh module: a font's
+   * sources in `files`, the base (plain Metafont with modes.mf) prebuilt or dumped on first use.
+   * What it wrote (GF, TFM, transcript) comes back in `outputs`. Serialised with the other runs.
+   */
+  metafont(options: MetafontOptions): Promise<MetafontResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.metafont(options), 'metafont'), 'metafont')); }
+  /** GFtoPK (gftopk.wasm) on a GF file: its PK file. */
+  gftopk(options: GftopkOptions): Promise<GftopkResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.gftopk(options), 'gftopk'), 'gftopk')); }
+  /**
+   * A PK font from its Metafont sources, as TeX Live's mktexpk makes it (mode, dpi, bdpi and mag
+   * as mktexpk's options), with its GF and TFM: the same bytes as mktexpk (scripts/golden-mf.mjs).
+   */
+  makePk(options: MakePkOptions): Promise<MakePkResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.makePk(options), 'makePk'), 'makePk')); }
   private serialise<T>(task: () => Promise<T>): Promise<T> {
     const next = this.queue.then(task, task);
     this.queue = next.catch(() => undefined);
