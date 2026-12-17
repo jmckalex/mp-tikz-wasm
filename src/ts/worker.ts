@@ -74,7 +74,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         // ps2pdf()'s Ghostscript, with pdfwrite (the lean-pdf build): fetched on its first call only
         const gsPdfBase = options.ghostscriptPdfBaseUrl ?? new URL('./ghostscript-pdf/', baseUrl).href;
         const ghostscriptPdf = ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsPdfBase).href, wasmUrl: new URL('gs.wasm', gsPdfBase).href, fetch: (u) => io.fetch(u), log: (m) => logger?.info('host', m) });
-        // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use
+        // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm, xdvipdfmx.wasm and luahbtex.wasm: imported on first use
         const toolFactories = new Map<string, Promise<any>>();
         const tools = (name: ToolName) => { let f = toolFactories.get(name); if (!f) toolFactories.set(name, f = glue(`./${name}.mjs`)); return f; };
         core = new MetaPostCore({

@@ -82,7 +82,7 @@ class InProcessBackend implements Backend {
     // ps2pdf()'s Ghostscript, with pdfwrite (the lean-pdf build): fetched on its first call only
     const gsPdfBase = o.ghostscriptPdfBaseUrl ?? new URL('./ghostscript-pdf/', here).href;
     const ghostscriptPdf = ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsPdfBase).href, wasmUrl: new URL('gs.wasm', gsPdfBase).href, fetch: (u) => io.fetch(u), factory: o.modules?.ghostscriptPdf as GhostscriptFactory | undefined, log: (m) => this.logger.info('host', m) });
-    // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use, so a host that never asks pays nothing
+    // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm, xdvipdfmx.wasm and luahbtex.wasm: imported on first use, so a host that never asks pays nothing
     const toolFactories = new Map<string, Promise<any>>();
     const tools = (name: ToolName) => {
       let f = toolFactories.get(name);

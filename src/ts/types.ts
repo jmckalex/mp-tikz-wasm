@@ -102,7 +102,7 @@ export interface MetaPostOptions {
    */
   ghostscriptPdfBaseUrl?: string;
   /** Pre-loaded Emscripten module factories (e.g. for a single-file build); in-process mode only. */
-  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; ghostscriptPdf?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any> };
+  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; ghostscriptPdf?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any>; luahbtex?: (opts?: Record<string, unknown>) => Promise<any> };
   /** Custom bundle I/O (e.g. files embedded in the page); in-process mode only. */
   bundleIO?: { fetch(url: string): Promise<Uint8Array>; fetchSync?: (url: string) => Uint8Array; fetchJson(url: string): Promise<unknown> };
   /** Run in-process instead of in a Web Worker (default: worker in browsers, in-process in Node). */
@@ -247,9 +247,15 @@ export interface LatexRunOptions {
    *  with real OTF/TTF faces. 'xelatex' and 'xetex' run XeTeX (TeX Live's xelatex/xetex), which
    *  needs the `xetex` bundle, and the `opentype` bundle for its default Latin Modern OpenType
    *  fonts and fontspec: XeTeX writes XDV, which dvisvgm turns into SVG, or, with output 'pdf',
-   *  xdvipdfmx into the PDF, as xelatex runs it. 'auto' picks 'lualatex' when the source uses
-   *  graphdrawing, \directlua or luacode, 'plain' for a \bye document, 'latex' otherwise. */
-  engine?: 'latex' | 'plain' | 'etex' | 'tex' | 'lualatex' | 'luatex' | 'xelatex' | 'xetex' | 'auto';
+   *  xdvipdfmx into the PDF, as xelatex runs it. 'luahblatex' is TeX Live's own lualatex:
+   *  LuaHBTeX (LuaTeX with HarfBuzz, luahbtex.wasm) with the lualatex.fmt it builds, PDF only
+   *  (output 'pdf'), so fontspec's Renderer=HarfBuzz (luaotfload's harf mode) shapes text with
+   *  HarfBuzz, as TeX Live does for Arabic, Indic and other complex scripts; under 'lualatex'
+   *  (LuaTeX 1.21 without HarfBuzz) that option is silently node mode. Its format is not in a
+   *  bundle yet: it needs a texmf tree with web2c/luahbtex/lualatex.fmt (texmfDir). 'auto' picks
+   *  'lualatex' when the source uses graphdrawing, \directlua or luacode, 'plain' for a \bye
+   *  document, 'latex' otherwise (never 'luahblatex'). */
+  engine?: 'latex' | 'plain' | 'etex' | 'tex' | 'lualatex' | 'luatex' | 'luahblatex' | 'xelatex' | 'xetex' | 'auto';
   /** What the run produces: 'svg' (default; DVI, then one SVG per page through dvisvgm) or 'pdf'
    *  (pdfTeX's or LuaTeX's own PDF back end, or xdvipdfmx after XeTeX: `pdf` in the result holds
    *  the document, `pages` is empty, and the SVG options -- fonts, bbox, dvisvgmArgs, svg, pages --
@@ -307,7 +313,7 @@ export interface LatexResult {
   driverLog?: string;
   diagnostics: Diagnostic[];
   stats: { totalMs: number; texMs: number; dvisvgmMs: number; texSetupMs: number; texMainMs: number; instantiateMs: number; driverMs?: number };
-  /** The format that ran the document ('latex', 'tikz', 'etex', 'plain', 'dvilualatex', 'dviluatex', 'xelatex', 'xetex'). */
+  /** The format that ran the document ('latex', 'tikz', 'etex', 'plain', 'dvilualatex', 'dviluatex', 'lualatex' (LuaHBTeX's, engine 'luahblatex'), 'xelatex', 'xetex'). */
   format: string;
   /** The files TeX wrote beside the document (.aux, .toc, .out, .idx, ...), apart from the
    *  output and the .log. A file passed in `files` is among them when TeX wrote it again, so one

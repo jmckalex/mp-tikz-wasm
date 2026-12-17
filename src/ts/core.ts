@@ -67,7 +67,7 @@ const DEFAULT_EXT: Record<number, string> = {
   [MpFtype.fontmap]: '.map', [MpFtype.encoding]: '.enc', [MPX_FTYPE_TFM]: '.tfm', [MPX_FTYPE_VF]: '.vf',
 };
 
-export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx' | 'dvips';
+export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx' | 'dvips' | 'luahbtex';
 
 export interface CoreEnv {
   mplibFactory: MplibFactory;
@@ -80,8 +80,9 @@ export interface CoreEnv {
   /** the Ghostscript module with pdfwrite for ps2pdf() (the lean-pdf build, dist/ghostscript-pdf/),
    *  loaded on ps2pdf()'s first call; null, with its `error`, if it cannot be loaded */
   ghostscriptPdf?: GhostscriptLoader;
-  /** bibtex.wasm, makeindex.wasm, dvips.wasm, and xetex.wasm with its PDF driver xdvipdfmx.wasm (engine
-   *  'xelatex' / 'xetex'), loaded on first use; undefined if this build has none */
+  /** bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm with its PDF driver xdvipdfmx.wasm (engine
+   *  'xelatex' / 'xetex'), and luahbtex.wasm (engine 'luahblatex'), loaded on first use; undefined if
+   *  this build has none */
   tools?: (name: ToolName) => Promise<TexFactory | undefined>;
   /** bundles merged into /texmf (browser, or Node without texmfDir) */
   bundles?: BundleSet;
@@ -422,8 +423,15 @@ export class MetaPostCore {
     const job = lo.jobName ?? 'doc';
     let engine = lo.engine ?? 'latex';
     if (engine === 'auto') engine = needsLuaTeX(source) ? 'lualatex' : /\\bye\b/.test(source) ? 'plain' : 'latex';
-    const lua = engine === 'lualatex' || engine === 'luatex';
-    if (lua && !this.env.luatexFactory) throw new Error('mp-tikz-wasm: luatex.wasm is not available in this build');
+    // 'luahblatex' is TeX Live's lualatex: LuaHBTeX (LuaTeX with HarfBuzz, luahbtex.wasm) with the
+    // lualatex.fmt it builds, in PDF mode. 'lualatex' stays LuaTeX (luatex.wasm) in DVI mode.
+    const hb = engine === 'luahblatex';
+    const lua = engine === 'lualatex' || engine === 'luatex' || hb;
+    if (lua && !hb && !this.env.luatexFactory) throw new Error('mp-tikz-wasm: luatex.wasm is not available in this build');
+    // TeX Live has no DVI-mode LuaHBTeX format (fmtutil.cnf builds dvilualatex with luatex)
+    if (hb && !pdfOut) throw new Error(`mp-tikz-wasm: latex(): engine 'luahblatex' makes PDF (TeX Live's lualatex, on LuaHBTeX): use output: 'pdf', or engine 'lualatex' for ${dviOut ? 'DVI' : 'SVG'}`);
+    const luahbtexFactory = hb ? await this.env.tools?.('luahbtex') : undefined;
+    if (hb && !luahbtexFactory) throw new Error('mp-tikz-wasm: luahbtex.wasm is not available in this build');
     // XeTeX writes XDV, as `xelatex -no-pdf` does; the PDF is xdvipdfmx's, the SVG dvisvgm's
     const xe = engine === 'xelatex' || engine === 'xetex';
     const xetexFactory = xe ? await this.env.tools?.('xetex') : undefined;
@@ -434,7 +442,10 @@ export class MetaPostCore {
     // 'plain' is plain TeX with e-TeX (TeX Live's etex), which PGF requires;
     // 'tex' is Knuth-compatible plain.fmt without it (make-formats.mjs dumps it as plain.fmt,
     // progname tex); the LuaTeX engines use TeX Live's DVI-mode formats dvilualatex / dviluatex.
-    let fmt: string = engine === 'plain' ? 'etex' : engine === 'tex' ? 'plain' : engine === 'lualatex' ? 'dvilualatex' : engine === 'luatex' ? 'dviluatex' : engine;
+    // 'luahblatex' runs lualatex.fmt, which make-formats.mjs puts in TeX Live's per-engine
+    // web2c/luahbtex/ where the tree's TEXFORMATS (web2c only) never finds it by name: it is
+    // named by its path, and progname is lualatex, as TeX Live's lualatex runs it.
+    let fmt: string = engine === 'plain' ? 'etex' : engine === 'tex' ? 'plain' : engine === 'lualatex' ? 'dvilualatex' : engine === 'luatex' ? 'dviluatex' : hb ? 'lualatex' : engine;
     const progname = engine === 'plain' ? 'etex' : lua ? fmt : engine;
     // the pre-warmed snapshot: latex.fmt with pgf/pgfplots/tikz-cd preloaded
     const snapshot = lo.snapshot ?? this.env.options.snapshot ?? 'auto';
@@ -469,8 +480,8 @@ export class MetaPostCore {
     let texWrote = new Set<string>();
     const date = lo.date instanceof Date ? lo.date.getTime() / 1000 : typeof lo.date === 'number' ? lo.date / 1000 : lo.date;
     if (typeof date === 'number' && !Number.isFinite(date)) throw new Error('mp-tikz-wasm: latex(): date is not a valid time');
-    const tex = await runTex(lua ? this.env.luatexFactory! : xe ? xetexFactory! : this.env.texFactory, {
-      program: lua ? '/bin/luatex' : xe ? '/bin/xetex' : '/bin/pdftex',
+    const tex = await runTex(hb ? luahbtexFactory! : lua ? this.env.luatexFactory! : xe ? xetexFactory! : this.env.texFactory, {
+      program: hb ? '/bin/luahbtex' : lua ? '/bin/luatex' : xe ? '/bin/xetex' : '/bin/pdftex',
       date,
       env: xe ? XETEX_ENV : undefined,
       // LuaTeX has no -parse-first-line option (%& lines are honoured through texmf.cnf instead)
@@ -479,7 +490,8 @@ export class MetaPostCore {
       // LuaTeX shows a fixed date in the local time zone unless told --utc (pdfTeX, under
       // FORCE_SOURCE_DATE, always uses UTC): without it a 'fixed' document's \time and PDF dates,
       // and \today west of Greenwich, depended on the host's time zone. 'now' keeps local time.
-      args: [`-fmt=${fmt}`, `-progname=${progname}`, '-interaction=nonstopmode', ...(lua ? (date === 'now' ? [] : ['--utc']) : ['-parse-first-line']), ...(xe ? ['-no-pdf'] : pdfOut ? ['-output-format=pdf'] : []), `-jobname=${job}`, `${job}.tex`],
+      // (lualatex.fmt is in PDF mode already, as TeX Live's lualatex runs it: no -output-format)
+      args: [`-fmt=${hb ? `${TEXMF_ROOT}/web2c/luahbtex/${fmt}` : fmt}`, `-progname=${progname}`, '-interaction=nonstopmode', ...(lua ? (date === 'now' ? [] : ['--utc']) : ['-parse-first-line']), ...(xe ? ['-no-pdf'] : pdfOut && !hb ? ['-output-format=pdf'] : []), `-jobname=${job}`, `${job}.tex`],
       setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); if (lua || xe) this.installTexmfVar(M.FS); if (xe) noHardLinks(M.FS); this.copyUserFiles(M); writeFileDeep(M.FS, `/work/${job}.tex`, doc); M.FS.chdir('/work'); texWrote = trackWrites(M.FS); },
       collect: (M) => {
         if (lua || xe) this.collectTexmfVar(M.FS);
@@ -918,7 +930,7 @@ function now(): number { return typeof performance !== 'undefined' ? performance
 function ftypeName(t: number): string { return t === MPX_FTYPE_TFM ? 'tfm' : t === MPX_FTYPE_VF ? 'vf' : MP_FTYPE_NAMES[t] ?? String(t); }
 
 /** latex()'s engine names (LatexRunOptions.engine), and the bundle that has each format. */
-const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'xelatex', 'xetex', 'auto'];
+const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'luahblatex', 'xelatex', 'xetex', 'auto'];
 const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-plain', plain: 'tex-plain', dvilualatex: 'luatex', dviluatex: 'luatex', tikz: 'tikz-snapshot', xelatex: 'xetex', xetex: 'xetex' };
 /** Where xetex.wasm finds fontconfig's configuration (the `xetex` bundle's, TeX Live's font
  *  directories) and ICU's data, which TeX Live's xetex has compiled in */
@@ -944,6 +956,7 @@ function noOutputDiagnostic(what: 'DVI' | 'XDV' | 'PDF', exitCode: number, termi
   if (/^I can't find the format file `[^']*'!$/m.test(terminal)) {
     if (!LATEX_ENGINES.includes(engine)) return { severity: 'error', source: 'tex', message: `engine '${engine}' is not one of ${LATEX_ENGINES.map((e) => `'${e}'`).join(', ')}: TeX found no format ${fmt}.fmt`,
       help: ["pdfLaTeX is engine 'latex' (with output: 'pdf' for a PDF), LuaLaTeX is 'lualatex' and XeLaTeX is 'xelatex'"] };
+    if (engine === 'luahblatex') return { severity: 'error', source: 'tex', message: `LuaHBTeX found no format web2c/luahbtex/${fmt}.fmt: no bundle carries it yet; give latex() a texmf tree with it (texmfDir, built by scripts/make-formats.mjs)` };
     return { severity: 'error', source: 'tex', message: `TeX found no format ${fmt}.fmt: ${FORMAT_BUNDLE[fmt] ? `the '${FORMAT_BUNDLE[fmt]}' bundle, which has it, is not loaded` : 'no bundle loaded here has it'}` };
   }
   return { severity: 'error', source: 'tex', message: `TeX produced no ${what} (exit ${exitCode})` };
