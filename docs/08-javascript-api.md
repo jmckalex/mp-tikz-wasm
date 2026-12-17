@@ -126,7 +126,7 @@ not an error.
 ### 3.0 LaTeX results, and PDF output
 
 `mp.latex(source, options)` returns a `LatexResult`: `status` (`ok` | `error` |
-`fatal`), `pages` (one SVG per page), `pdf` (with `output: 'pdf'`), `log`,
+`fatal`), `pages` (one SVG per page), `pdf` (with `output: 'pdf'`), `dvi` (with `output: 'dvi'`), `log`,
 `texLog`, `texLogBytes`, `dvisvgmLog`, `diagnostics`, `stats`, `format` and `artifacts` (every
 other file the run wrote: `.aux`, `.out`, `.toc`, …). `texLogBytes` is the `.log`
 as TeX wrote it, a `Uint8Array` (absent when TeX wrote no log). TeX ends a
@@ -161,6 +161,10 @@ passed back as `files` for cross-references and outlines. Fidelity: pdfTeX's
 PDFs equal TeX Live's `latex -output-format=pdf` byte for byte apart from the
 pdfTeX version in the producer strings (`scripts/golden-pdf.mjs`); LuaTeX's are
 checked for content (pages, embedded faces) by the e2e tests.
+
+`output: 'dvi'` returns TeX's DVI in `dvi`, for `dvips()` (§4.6): PGF gets
+`pgfsys-dvips.def`, the snapshot format is not used, and dvisvgm does not run.
+Not with `engine: 'xelatex'` or `'xetex'` (XDV, which dvips cannot read).
 
 ### 3.1 Diagnostics are a feature, not an afterthought
 
@@ -444,6 +448,114 @@ time itself), so with `date: 'fixed'` a tree changed after 2025-01-01 is
 scanned again every run; `date: 'now'` keeps it. A prebuilt cache shipped in
 the bundle would remove the first scan; not yet. A host's own font is used by file name (`\setmainfont{Charter.ttf}[Path=./]`
 after `addFiles()`), which does not go through fontconfig.
+
+### 4.6 dvips, one page at a time, and ps2pdf
+
+`dvips()` runs dvips(k) 2025.1 (`dvips.wasm`, built from the pinned TeX Live
+source by `scripts/build-dvips-wasm.sh`; `npm run build:dvips`) on a DVI file,
+and `ps2pdf()` turns its PostScript into a PDF with Ghostscript, as `ps2pdf`
+does. dvips reads its `config.ps` and its `.pro` headers from the opt-in
+`ghostscript` bundle; the fonts are the core bundles' Type 1 fonts, which it
+downloads into the PostScript (partially, as TeX Live's `config.ps` says).
+`latex()` gives the DVI with `output: 'dvi'` (PGF then draws with its dvips
+driver; not with XeTeX, whose XDV dvips cannot read):
+
+```js
+import { MetaPost, DviPages, DEFAULT_BUNDLES } from 'mp-tikz-wasm';
+const mp = await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'ghostscript'] });
+const { dvi } = await mp.latex(doc, { output: 'dvi' });
+const whole = await mp.dvips({ dvi });                 // whole.ps: the document's PostScript
+const pdf = await mp.ps2pdf({ ps: whole.ps });         // pdf.pdf (needs a Ghostscript with pdfwrite, below)
+
+// one page, from the DVI as far as TeX has written it
+const pages = new DviPages();
+pages.push(chunk);                                      // as the bytes arrive; returns the complete pages
+const page = await mp.dvips({ dvi: pages.pageDvi(n), page: n });
+const onePage = await mp.ps2pdf({ ps: page.ps });       // a one-page PDF: the page is page 1 in it
+```
+
+| call | options | result |
+| --- | --- | --- |
+| `dvips(o)` | `dvi` (bytes), `page` (one page: its place in the file, 1-based, as `-p =N -l =N`), `jobName` (the PostScript's `%%Title`, default `doc`), `files` (EPS figures, `header=` files), `args` (more dvips options), `date` (the `%%CreationDate`: `'fixed'`, default, `'now'`, or an instant, as `latex()`'s) | `{ status, exitCode, ps, log, diagnostics, stats }`: `ps` is the PostScript, or null on `'error'`. dvips exits 1 after a problem it carried on from (a figure it could not find): that is a `'warning'`, with the PostScript; `dvips: ! ...` stops it: `'error'` |
+| `ps2pdf(o)` | `ps` (bytes or a string), `plain` (ps2pdf's arguments alone) | `{ status, exitCode, pdf, log, diagnostics, stats }`; `'error'`, saying why, when the Ghostscript module has no `pdfwrite` |
+
+**Same input, same bytes.** dvips's PostScript is dated by `date`, as TeX is.
+Ghostscript 10.08's pdfwrite ignores `SOURCE_DATE_EPOCH`: measured, its
+`/CreationDate`, `/ModDate`, XMP dates and XMP UUID follow the clock, and its
+`/ID` is an MD5 of the clock and the output file's name. So `ps2pdf()` runs
+ps2pdf's own arguments (`ps2pdf` → `ps2pdf14` → `ps2pdfwr`: `-dSAFER
+-dCompatibilityLevel=1.4 -dWriteXRefStm=false -dWriteObjStms=false ...
+-sDEVICE=pdfwrite`) **plus `-dOmitInfoDate -dOmitID -dOmitXMP`**, Ghostscript's
+own advice for PDFs that must not change, with argv[0] `gs` (pdfwrite writes
+its command line into the PDF as a `%%Invocation` comment). The PDF has no
+dates in its Info dictionary, no `/ID` and no XMP metadata; the title, author
+and the rest that hyperref writes stay. The same PostScript gives the same
+bytes on a rerun, in a fresh instance and in a warm one. It also embeds every
+font: ps2pdf's default settings leave the 14 standard PostScript fonts
+unembedded (an EPS that asks for Helvetica), so `<< /NeverEmbed [ ] >>
+setdistillerparams` runs ahead of the document. Text stays text (fonts as
+Type 1C subsets), so it can be searched and extracted. `plain: true` is ps2pdf
+exactly, with the clock's dates and `/ID`. `src/ts/ps2pdf.ts` has the
+arguments.
+
+**The page mode.** TeX writes a DVI file one page at a time and the postamble
+last. `DviPages` takes the bytes as they come and gives, for any complete page
+*N*, `pageDvi(N)`: a valid DVI file of the preamble, pages 1 to *N*−1 as
+*skeletons*, page *N* as TeX wrote it, and a postamble. dvips reads the pages
+it skips for what carries over to later pages (headers, `!` literal headers,
+`papersize` and `landscape`, background and colour-stack specials, font
+definitions), so a skeleton keeps exactly the specials and font definitions
+of a page, in order, between its `bop` and `eop`, and `dvips -p =N -l =N` on
+that file writes page *N* alone, with what earlier pages set. The state is
+explicit: `pages.state` (the preamble and the skeletons, itself a DVI prefix)
+is all a later page needs, `new DviPages(state)` continues from it, and
+`truncate(k)` forgets pages *k* and on when TeX writes them again. The same
+input gives the same bytes in any order. `pageBytes(n)`, `counts(n)` (`\count0`
+to `\count9`), `pageCount` and `complete` say what has arrived.
+
+**Links between pages.** In a one-page PDF, hyperref's links to other pages
+point nowhere. Measured on `test/golden/dvips/05-hyperref.tex` (three pages,
+six links, four outline entries): pdfwrite writes hyperref's `\ref`,
+`\hyperref` and `\pageref` links as named destinations (`/Dest (section.2)`),
+and a one-page PDF defines only the destinations on its own page. Page 1's PDF
+has 3 links, of which 2 name a destination on another page, and the 4 outline
+entries, of which 3 point to other pages; page 2's 2 links and page 3's 1 link
+all point to other pages; the outline is only in page 1's PDF (hyperref writes
+it there). URI links (`\href`) work. The links are drawn (their borders are
+part of the page) but lead nowhere. A host that shows one page at a time and
+wants them working has to map the destination names to pages itself; nothing
+here does that.
+
+**Ghostscript.** `ps2pdf()` needs a Ghostscript module with the `pdfwrite`
+device. The module pinned now (`vendor/GHOSTSCRIPT.lock`) is the port's lean
+variant, made for dvisvgm, whose only devices are `bbox` and `nullpage`, and
+`ps2pdf()` says so in an `'error'` result. A pinned build with `pdfwrite` is
+to follow (`ghostscriptBaseUrl`, or `modules.ghostscript`, takes one meanwhile).
+
+`scripts/golden-dvips.mjs` (`npm run test:golden:dvips`) is the gate, on seven
+cases (Type 1 fonts, EPS through graphicx's dvips driver, PSTricks, colour and
+rotation, hyperref's pdfmarks, headers and papersize on page 1 only, and
+landscape). dvips.wasm's PostScript is byte-equal to TeX Live's dvips 2025.1
+for the whole document. The PDF steps run on a **native Ghostscript stand-in;
+the wasm Ghostscript step waits for a pinned build with pdfwrite**: the native
+library of the pinned Ghostscript 10.08.0 tree, through its C API, a fresh
+instance per conversion, with the same arguments. Against TeX Live's dvips
+through Homebrew's Ghostscript 10.07.0, with ps2pdf's arguments and with the
+reproducible ones: the same page count, every page equal pixel for pixel
+(pdftoppm, 100 dpi), and the same text (pdftotext). The reproducible PDF: the
+same bytes on two runs at different times; no dates, `/ID` or XMP; every font
+embedded (pdffonts). The page mode: every page's PostScript from skeletons is
+byte-equal to dvips's from the whole DVI so far, from a restored `state`, and
+out of order; every one-page PDF has one page, the same bytes on a rerun, every
+font embedded, and the same pixels and text as that page of the whole
+document's PDF. The wasm step (`ps2pdf()` on the pinned `gs.wasm`: reruns, a
+fresh instance against a warm one, pixels against the stand-in, fonts, text)
+reports itself skipped while the pinned module lacks `pdfwrite`. PDF bytes are
+compared wasm against wasm only: as Ghostscript is committed, a native 64-bit
+build and wasm32 write different font subset prefixes (a `ulong` hash) and,
+between builds with different devices, a different CFF glyph order; a
+wasm-against-native byte gate waits for a native library built to match the
+pinned wasm one.
 
 ## 5. The CLI
 

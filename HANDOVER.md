@@ -313,6 +313,60 @@ Latin Modern Math after preload(['otf-fonts']) although its cache of
 fonts/opentype/public was written before (that directory's time changes with
 its entries).
 
+## dvips and ps2pdf (branch `dvips`, 2026-12-17: committed locally, not pushed, not released)
+
+Asked for by TeXforge, through the coordinator: a faithful port of TeX Live
+2025's dvips, a page mode for a live preview (one page's PDF as soon as TeX has
+written the page), and ps2pdf. Route B: `scripts/native-texlive.sh` now also
+configures and builds `texk/dvipsk` natively (its `c-auto.h`, and a native
+dvips to compare with); `scripts/build-dvips-wasm.sh` (`npm run build:dvips`,
+seconds) compiles dvipsk's 33 sources and kpathsea with emcc into
+`dist/dvips.{mjs,wasm}` (`createDvips`, 272,037 bytes, reproducible), with
+`src/c/nosystem.c` and the new `src/c/nopopen.c` for `system()` and `popen()`
+(`-o |cmd` and back-quoted figure commands fail); check-nosystem passes.
+
+API (docs/08 §4.6): `latex(…, { output: 'dvi' })` returns the DVI (PGF's dvips
+driver); `dvips({ dvi, page?, jobName?, files?, args?, date? })` gives the
+PostScript, of the whole document or of one page (`-p =N -l =N`);
+`ps2pdf({ ps, plain? })` turns it into a PDF on the Ghostscript module;
+`DviPages` (`src/ts/dvi-pages.ts`) takes a DVI as it arrives and gives
+`pageDvi(N)`, a valid DVI of the preamble, pages before N as skeletons (their
+specials and font definitions, which is all dvips reads from pages it skips),
+page N whole, and a postamble. dvips reads `config.ps` (texmf-dist's, now
+copied by `build-texmf.sh`) and its `.pro` headers from the opt-in
+`ghostscript` bundle; the default bundles are unchanged (only the
+`ghostscript` manifest and `index.json` differ after `build:bundles`).
+
+`ps2pdf()` runs ps2pdf's own arguments plus `-dOmitInfoDate -dOmitID
+-dOmitXMP` (Ghostscript 10.08's pdfwrite ignores SOURCE_DATE_EPOCH: dates, XMP
+and `/ID` follow the clock; measured) and `<< /NeverEmbed [ ] >>
+setdistillerparams`, so the same PostScript always gives the same bytes and
+every font is embedded; argv[0] is `gs` on every side. **The pinned gs.wasm
+(lean) has no pdfwrite**, only `bbox` and `nullpage`: `ps2pdf()` returns an
+error saying so. Clew-boss's decision: the pin will be a lean-pdf variant, in a
+second section of `vendor/GHOSTSCRIPT.lock` with the lean pin untouched, plus
+the matching native library for a wasm-against-native byte gate; until then
+nothing references an unpinned build.
+
+The gate, `npm run test:golden:dvips`, 7/7: PostScript byte-equal to TeX
+Live's dvips; the PDF steps on a native Ghostscript stand-in (the pinned
+tree's `libgs.10.08.dylib`, `scripts/gs-native.py`) against TeX Live's dvips +
+Homebrew's Ghostscript 10.07: pixels, page counts, pdftotext, fonts embedded,
+byte-identical reruns, no dates, `/ID` or XMP; the page mode: per-page
+PostScript from skeletons byte-equal to the whole DVI's, from a restored state
+and out of order, and one-page PDFs pixel- and text-equal to the whole
+document's pages. Gate 5, the wasm Ghostscript (reruns, fresh against warm,
+pixels against the stand-in, fonts, text), skips with the reason until a
+Ghostscript with pdfwrite is pinned. A wasm PDF differs from the
+native one in the font subset prefixes (pdfwrite hashes into a `ulong`, 64 bits
+natively, 32 in wasm) and, between builds with different devices, in the CFF
+glyph order, so bytes are compared wasm against wasm only.
+
+Links between pages in one-page PDFs lead nowhere: hyperref's links become
+named destinations, and a one-page PDF defines only its own page's; the
+outline exists only in page 1's PDF. Measured and reported (docs/08 §4.6), no
+workaround. Not done: the wasm PDF gate (waits for the pin), CI, a release.
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40
@@ -1422,6 +1476,7 @@ scripts/native-dvisvgm.sh        # once: dvisvgm config
 scripts/native-luatex.sh         # once: native LuaTeX build, compile commands recorded
 scripts/vendor-ghostscript.sh    # optional: the pinned Ghostscript module from the port (GS_DIR)
 npm run build:xetex              # optional: XeTeX + xdvipdfmx (fetches fontconfig and expat; the native pass needs Homebrew fontconfig)
+npm run build:dvips              # optional: dvips.wasm (after native-texlive.sh, which configures texk/dvipsk)
 npm run build                    # all wasm, dist/ghostscript, texmf, formats, TypeScript, font database, bundles, hot lists
                                  # (xetex.fmt, xelatex.fmt and the xetex bundle only once build:xetex has run)
 npm test && npm run test:golden && npm run test:golden:tikz
