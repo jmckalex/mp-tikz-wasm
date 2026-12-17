@@ -473,7 +473,7 @@ export class MetaPostCore {
       // FORCE_SOURCE_DATE, always uses UTC): without it a 'fixed' document's \time and PDF dates,
       // and \today west of Greenwich, depended on the host's time zone. 'now' keeps local time.
       args: [`-fmt=${fmt}`, `-progname=${progname}`, '-interaction=nonstopmode', ...(lua ? (date === 'now' ? [] : ['--utc']) : ['-parse-first-line']), ...(xe ? ['-no-pdf'] : pdfOut ? ['-output-format=pdf'] : []), `-jobname=${job}`, `${job}.tex`],
-      setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); if (lua || xe) this.installTexmfVar(M.FS); this.copyUserFiles(M); writeFileDeep(M.FS, `/work/${job}.tex`, doc); M.FS.chdir('/work'); texWrote = trackWrites(M.FS); },
+      setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); if (lua || xe) this.installTexmfVar(M.FS); if (xe) noHardLinks(M.FS); this.copyUserFiles(M); writeFileDeep(M.FS, `/work/${job}.tex`, doc); M.FS.chdir('/work'); texWrote = trackWrites(M.FS); },
       collect: (M) => {
         if (lua || xe) this.collectTexmfVar(M.FS);
         let out: Uint8Array | null;
@@ -812,6 +812,16 @@ const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-
 /** Where xetex.wasm finds fontconfig's configuration (the `xetex` bundle's, TeX Live's font
  *  directories) and ICU's data, which TeX Live's xetex has compiled in */
 const XETEX_ENV = { FONTCONFIG_FILE: `${TEXMF_ROOT}/fonts/conf/fonts.conf`, ICU_DATA: `${TEXMF_ROOT}/icu` };
+
+/**
+ * Emscripten's file systems have no hard links, and its FS.link says so with EMLINK.
+ * fontconfig locks its cache directory with link() and falls back to a mkdir lock only on
+ * EPERM (POSIX's answer for a file system without links), ENOTSUP or EACCES: on EMLINK it
+ * gave up and never wrote its font cache, so every XeTeX run scanned every font again.
+ */
+function noHardLinks(FS: TexModule['FS']): void {
+  FS.link = () => { throw new FS.ErrnoError(63); };   // EPERM, in Emscripten's (WASI's) numbering
+}
 
 /**
  * The error for a TeX run that wrote no DVI or PDF and logged no error. TeX that cannot load its

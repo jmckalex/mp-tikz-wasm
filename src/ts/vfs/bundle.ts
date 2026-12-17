@@ -28,6 +28,18 @@ export interface BundleIO {
 
 export const TEXMF_ROOT = '/texmf';
 
+/**
+ * The time every directory of the installed tree carries, in ms: 1970-01-02T00:00:00Z.
+ * MEMFS dates a directory when it is made and again whenever an entry is added, and this
+ * tree is made afresh for every run, lazily, as it is read; so a directory's time differed
+ * from run to run. fontconfig (xetex.wasm) trusts its cached scan of a directory only while
+ * the directory's time is the one it recorded, which is min(time, SOURCE_DATE_EPOCH): no
+ * cache ever matched, and every XeTeX run scanned every font again. The tree does not change
+ * once installed (index() is computed once), so one fixed time is a true answer, and a time
+ * this early is older than any date a document is given.
+ */
+export const TREE_TIME_MS = 86_400_000;
+
 const inWorker = typeof (globalThis as any).WorkerGlobalScope !== 'undefined' && typeof (globalThis as any).importScripts === 'function';
 /** Inside a Worker, post a `fetching` progress event; the main thread's stall watchdog and status text listen for them. */
 function fetchingEvent(name: string, current?: number, total?: number): void {
@@ -165,6 +177,7 @@ export class BundleSet {
   install(FS: EmscriptenFS, root = TEXMF_ROOT): void {
     mkdirp(FS, root);
     const index = this.index();
+    const fixTime = (path: string) => FS.utime?.(path, TREE_TIME_MS, TREE_TIME_MS);   // TREE_TIME_MS
     const lazyDir = (dirPath: string, rel: string) => {
       const node = FS.lookupPath(dirPath).node;
       const origOps = node.node_ops;
@@ -175,11 +188,12 @@ export class BundleSet {
         materialised.add(name);
         const childRel = rel ? `${rel}/${name}` : name;
         const full = `${dirPath}/${name}`;
-        if (index.dirs.has(childRel)) { FS.mkdir(full); lazyDir(full, childRel); return true; }
+        if (index.dirs.has(childRel)) { FS.mkdir(full); fixTime(full); fixTime(dirPath); lazyDir(full, childRel); return true; }
         const f = this.files.get(childRel);
         if (!f) return false;
         const data = this.cache.get(childRel);
         if (data) FS.writeFile(full, data); else createLazyFile(FS, full, f.size, () => this.fetchSyncFile(f));
+        fixTime(dirPath);
         return true;
       };
       node.node_ops = {
@@ -193,6 +207,7 @@ export class BundleSet {
     };
     lazyDir(root, '');
     FS.writeFile(`${root}/ls-R`, this.lsRText ??= this.lsR());
+    fixTime(root);
   }
 
   private lsRText?: string;

@@ -434,9 +434,15 @@ pages render equal to TeX Live's dvisvgm on the same document.
 instance scans every font in the configured directories, so the first XeLaTeX
 run opens every face in the loaded font bundles: measured with the bundles
 above, 340 font files (22.8 MB) besides what the document itself needs. Its
-cache is then carried from run to run, like luaotfload's (the next run opened
-no file). A prebuilt cache shipped in the bundle would remove that first scan;
-not yet. A host's own font is used by file name (`\setmainfont{Charter.ttf}[Path=./]`
+cache, one file per font directory (22 files, 1.9 MB with those bundles), is
+then carried from run to run, like luaotfload's, and later runs read it instead
+of the fonts: a small fontspec document took 324 ms with the scan and 190 ms
+from the cache. With `texmfDir` the directories are the real ones, and
+fontconfig keeps a cache only while a directory's time is at most the
+document's date (it records `min(time, SOURCE_DATE_EPOCH)` and compares the
+time itself), so with `date: 'fixed'` a tree changed after 2025-01-01 is
+scanned again every run; `date: 'now'` keeps it. A prebuilt cache shipped in
+the bundle would remove the first scan; not yet. A host's own font is used by file name (`\setmainfont{Charter.ttf}[Path=./]`
 after `addFiles()`), which does not go through fontconfig.
 
 ## 5. The CLI

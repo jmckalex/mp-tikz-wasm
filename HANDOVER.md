@@ -285,6 +285,17 @@ done: a prebuilt fontconfig cache (the first run in an instance opens every
 face in the font bundles, 340 files with the bundles above; later runs reuse
 the cache), a smaller ICU data file, CI, a release.
 
+fontconfig's cache was never kept until the fix after 23f68de (TeXforge found
+it): its lock is a hard link, which Emscripten's file systems answer with
+EMLINK, and it falls back to a mkdir lock only on EPERM, ENOTSUP or EACCES;
+and the bundle tree is made afresh in every run, so its directory times
+changed and no cache matched. latex() now answers EPERM for link() in XeTeX
+runs (`noHardLinks`, core.ts), and every directory of the installed tree has
+one fixed time (`TREE_TIME_MS`, 1970-01-02, vfs/bundle.ts), older than any
+document date, since fontconfig records min(time, SOURCE_DATE_EPOCH) but
+compares the time itself. A texmfDir tree keeps its real times, so with a
+fixed date its caches still miss. test/e2e/xetex.test.ts checks both.
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40
