@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const REPO = path.resolve(new URL('../..', import.meta.url).pathname);
 const built = ['dist/index.js', 'dist/xetex.wasm', 'dist/xdvipdfmx.wasm', 'dist/dvisvgm.wasm', 'dist/bundles/xetex/manifest.json', 'dist/bundles/opentype/manifest.json']
@@ -38,6 +39,27 @@ describe.skipIf(!built)('XeTeX (xetex bundle)', () => {
     expect(r.pages[0]).toMatch(/stroke=/);              // PGF drew with SVG specials
     expect(r.pdf).toBeUndefined();
     expect(r.driverLog).toBeUndefined();
+  }, 120_000);
+
+  it("draws TikZ into the PDF with PGF's XeTeX driver", async () => {
+    // output 'pdf' selects pgfsys-xetex.def; a PDF driver of another engine stops LaTeX with errors
+    const doc = '\\documentclass{article}\n\\usepackage{tikz}\n\\begin{document}\n\\begin{tikzpicture}\n'
+      + '\\draw (0,0) -- (2,0) -- (2,1);\n\\fill[red] (3,0) circle (0.5);\n\\end{tikzpicture}\n\\end{document}\n';
+    const r = await mp.latex(doc, { engine: 'xelatex', output: 'pdf' });
+    expect(r.status).toBe('ok');
+    expect(r.diagnostics.filter((d: any) => d.severity === 'error')).toEqual([]);
+    expect(r.texLog).toContain('pgfsys-xetex.def');
+    // the page's content stream (xdvipdfmx compresses it) holds the drawing
+    const pdf = Buffer.from(r.pdf);
+    const streams: string[] = [];
+    for (let i = pdf.indexOf('stream'); i >= 0; i = pdf.indexOf('stream', i + 6)) {
+      if (pdf.toString('latin1', i - 3, i) === 'end') continue;
+      let s = i + 6; if (pdf[s] === 13) s++; if (pdf[s] === 10) s++;
+      try { streams.push(zlib.inflateSync(pdf.subarray(s, pdf.indexOf('endstream', s))).toString('latin1')); } catch { /* not Flate */ }
+    }
+    const page = streams.join('\n').replace(/\s+/g, ' ');
+    expect(page).toContain('0.0 0.0 m 56.69362 0.0 l 56.69362 28.3468 l S');   // the line, 2cm and 1cm, stroked
+    expect(page).toMatch(/1 0 0 rg 85\.04042 0\.0 m .* c h 85\.04042 0\.0 m f/);  // the circle, filled red
   }, 120_000);
 
   it('runs plain XeTeX', async () => {
