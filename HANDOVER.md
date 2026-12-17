@@ -348,14 +348,21 @@ second section of `vendor/GHOSTSCRIPT.lock` with the lean pin untouched, plus
 the matching native library for a wasm-against-native byte gate; until then
 nothing references an unpinned build.
 
-The gate, `npm run test:golden:dvips`, 7/7: PostScript byte-equal to TeX
-Live's dvips; the PDF steps on a native Ghostscript stand-in (the pinned
+The gate, `npm run test:golden:dvips`, 8/8: PostScript byte-equal to TeX
+Live's dvips; `dvips()` through the bundles equal to it but for the command-line
+comment (case 01 ignoring whitespace: updmap's `psfonts.map` spaces the
+encoding string, the bundle's does not; case 06 skipped: T1 Computer Modern needs
+cm-super, which no bundle has); the PDF steps on a native Ghostscript stand-in (the pinned
 tree's `libgs.10.08.dylib`, `scripts/gs-native.py`) against TeX Live's dvips +
 Homebrew's Ghostscript 10.07: pixels, page counts, pdftotext, fonts embedded,
 byte-identical reruns, no dates, `/ID` or XMP; the page mode: per-page
 PostScript from skeletons byte-equal to the whole DVI's, from a restored state
 and out of order, and one-page PDFs pixel- and text-equal to the whole
-document's pages. Gate 5, the wasm Ghostscript (reruns, fresh against warm,
+document's pages. Case 08 sets state on page 2 for page 3 (Clew-boss found that
+nothing did before: keeping specials for page 1 only passed all seven cases;
+that mutant now fails case 08 and the unit test). `dvips()` makes a font with
+no file an error (blank text), keeping the PostScript; a missing figure stays a
+warning. Gate 5, the wasm Ghostscript (reruns, fresh against warm,
 pixels against the stand-in, fonts, text), skips with the reason until a
 Ghostscript with pdfwrite is pinned. A wasm PDF differs from the
 native one in the font subset prefixes (pdfwrite hashes into a `ulong`, 64 bits

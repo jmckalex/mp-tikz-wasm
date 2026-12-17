@@ -457,6 +457,9 @@ and `ps2pdf()` turns its PostScript into a PDF with Ghostscript, as `ps2pdf`
 does. dvips reads its `config.ps` and its `.pro` headers from the opt-in
 `ghostscript` bundle; the fonts are the core bundles' Type 1 fonts, which it
 downloads into the PostScript (partially, as TeX Live's `config.ps` says).
+T1-encoded text in Computer Modern (`\usepackage[T1]{fontenc}` alone) needs
+cm-super, which no bundle has (as for latex()'s SVG): use `\usepackage{lmodern}`,
+whose fonts are bundled.
 `latex()` gives the DVI with `output: 'dvi'` (PGF then draws with its dvips
 driver; not with XeTeX, whose XDV dvips cannot read):
 
@@ -476,7 +479,7 @@ const onePage = await mp.ps2pdf({ ps: page.ps });       // a one-page PDF: the p
 
 | call | options | result |
 | --- | --- | --- |
-| `dvips(o)` | `dvi` (bytes), `page` (one page: its place in the file, 1-based, as `-p =N -l =N`), `jobName` (the PostScript's `%%Title`, default `doc`), `files` (EPS figures, `header=` files), `args` (more dvips options), `date` (the `%%CreationDate`: `'fixed'`, default, `'now'`, or an instant, as `latex()`'s) | `{ status, exitCode, ps, log, diagnostics, stats }`: `ps` is the PostScript, or null on `'error'`. dvips exits 1 after a problem it carried on from (a figure it could not find): that is a `'warning'`, with the PostScript; `dvips: ! ...` stops it: `'error'` |
+| `dvips(o)` | `dvi` (bytes), `page` (one page: its place in the file, 1-based, as `-p =N -l =N`), `jobName` (the PostScript's `%%Title`, default `doc`), `files` (EPS figures, `header=` files), `args` (more dvips options), `date` (the `%%CreationDate`: `'fixed'`, default, `'now'`, or an instant, as `latex()`'s) | `{ status, exitCode, ps, log, diagnostics, stats }`. dvips exits 1 after a problem it carried on from: a figure it could not find is a `'warning'`, with the PostScript; a font it found no file for is an `'error'` (its characters are blank: "dvips found no font file for …", as `latex()` says of dvisvgm's), and the PostScript is still in `ps`; `dvips: ! ...` stops it: `'error'`, `ps` null |
 | `ps2pdf(o)` | `ps` (bytes or a string), `plain` (ps2pdf's arguments alone) | `{ status, exitCode, pdf, log, diagnostics, stats }`; `'error'`, saying why, when the Ghostscript module has no `pdfwrite` |
 
 **Same input, same bytes.** dvips's PostScript is dated by `date`, as TeX is.
@@ -532,11 +535,21 @@ variant, made for dvisvgm, whose only devices are `bbox` and `nullpage`, and
 `ps2pdf()` says so in an `'error'` result. A pinned build with `pdfwrite` is
 to follow (`ghostscriptBaseUrl`, or `modules.ghostscript`, takes one meanwhile).
 
-`scripts/golden-dvips.mjs` (`npm run test:golden:dvips`) is the gate, on seven
+`scripts/golden-dvips.mjs` (`npm run test:golden:dvips`) is the gate, on eight
 cases (Type 1 fonts, EPS through graphicx's dvips driver, PSTricks, colour and
-rotation, hyperref's pdfmarks, headers and papersize on page 1 only, and
-landscape). dvips.wasm's PostScript is byte-equal to TeX Live's dvips 2025.1
-for the whole document. The PDF steps run on a **native Ghostscript stand-in;
+rotation, hyperref's pdfmarks, headers and papersize on page 1 only, landscape,
+and state first set on page 2 and used on page 3: a colour running on from page
+2, a page colour, a header file and a `!` header, a font). dvips.wasm's
+PostScript, reading TeX Live's own tree, is byte-equal to TeX Live's dvips
+2025.1 for the whole document. `dvips()` through the bundles, as a host calls
+it, gives the same PostScript apart from the `%DVIPSCommandLine` comment
+(argv[0]), with two exceptions the gate names: the Type 1 case is compared
+ignoring whitespace (TeX Live's `psfonts.map`, written by updmap, has
+`" TeXBase1Encoding ReEncodeFont "` where the bundle's, made from the source
+maps, has no spaces inside the quotes, so dvips writes the braces and wraps the
+lines differently; the bundle's map is left as it is), and the case with
+T1-encoded Computer Modern is skipped (cm-super; the gate checks that `dvips()`
+still reports the font missing). The PDF steps run on a **native Ghostscript stand-in;
 the wasm Ghostscript step waits for a pinned build with pdfwrite**: the native
 library of the pinned Ghostscript 10.08.0 tree, through its C API, a fresh
 instance per conversion, with the same arguments. Against TeX Live's dvips
