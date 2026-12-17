@@ -55,6 +55,7 @@
     "test:golden:pdf": "node scripts/golden-pdf.mjs",
     "test:golden:xetex": "node scripts/golden-xetex.mjs",
     "test:golden:dvips": "node scripts/golden-dvips.mjs",
+    "test:golden:mf": "node scripts/golden-mf.mjs",
     "package": "./scripts/package-release.sh",
     "build:guide": "node scripts/build-guide.mjs",
     "build:pages": "node scripts/build-pages.mjs",
