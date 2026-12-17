@@ -259,6 +259,32 @@ files in `latex-extra`, so `npm run build:texmf && npm run build:fontdb &&
 npm run build:ts && npm run build:bundles` brings `dist/` level with it — the
 local `dist/` already is.
 
+## XeTeX (branch `xetex`, 2026-12-17: committed locally, not pushed, not released)
+
+Asked for by the owner through TeXforge: a faithful first port of XeTeX (and so
+XeLaTeX) as part of this project, with TeXforge's own adaptations to come
+separately. Route B as for pdfTeX and LuaTeX: `scripts/native-xetex.sh` builds
+XeTeX 0.999997 and xdvipdfmx 20250205 natively from the pinned TeX Live source
+in a tree of their own (`vendor/native-xetex`; `vendor/native-build` is not
+touched), against fontconfig rather than CoreText, with C as gnu17 and C++ as
+gnu++17 (ICU 76 needs C++17), and records every compile command
+(`scripts/native-compiles.py`); `scripts/build-xetex-wasm.sh` replays them with
+emcc. fontconfig 2.18.4 and expat 2.11.0, which TeX Live's source lacks, are
+pinned in `vendor/SOURCES.lock` (`scripts/extract-xetex-vendor.sh`). ICU's data
+is read at run time from `/texmf/icu/icudt76l.dat`, not compiled in. Output:
+`dist/xetex.{mjs,wasm}` (`createXeTeX`, 3.6 MB) and `dist/xdvipdfmx.{mjs,wasm}`
+(`createXdvipdfmx`, 0.8 MB); check-nosystem passes for both.
+
+`latex(…, { engine: 'xelatex' | 'xetex' })` runs it (docs/08 §4.5): XDV, then
+xdvipdfmx (`-q -E`, as xelatex) for `output: 'pdf'` or dvisvgm for SVG. The
+opt-in `xetex` bundle (13 files, 27 MB, 21 MB of it ICU's data) plus
+`opentype` and `otf-fonts`. The gate, `npm run test:golden:xetex`, 10/10: PDF
+byte-equal to TeX Live's xelatex XDV through the pinned xdvipdfmx, pages equal
+to TeX Live's end-to-end PDF, SVG pages pixel-equal to TeX Live's dvisvgm. Not
+done: a prebuilt fontconfig cache (the first run in an instance opens every
+face in the font bundles, 340 files with the bundles above; later runs reuse
+the cache), a smaller ICU data file, CI, a release.
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40
@@ -1367,7 +1393,9 @@ scripts/native-texlive.sh        # once: web2c pass for pdfTeX
 scripts/native-dvisvgm.sh        # once: dvisvgm config
 scripts/native-luatex.sh         # once: native LuaTeX build, compile commands recorded
 scripts/vendor-ghostscript.sh    # optional: the pinned Ghostscript module from the port (GS_DIR)
+npm run build:xetex              # optional: XeTeX + xdvipdfmx (fetches fontconfig and expat; the native pass needs Homebrew fontconfig)
 npm run build                    # all wasm, dist/ghostscript, texmf, formats, TypeScript, font database, bundles, hot lists
+                                 # (xetex.fmt, xelatex.fmt and the xetex bundle only once build:xetex has run)
 npm test && npm run test:golden && npm run test:golden:tikz
 npm run build:guide; npm run build:pages; npm run build:standalone
 node dist/cli.js --prerender site/tags.html   # site/figures/ (committed; only if the tags page changed)

@@ -393,7 +393,7 @@ describe.skipIf(!built || !fs.existsSync(path.join(REPO, 'dist/dvisvgm.wasm')))(
     for (const output of ['svg', 'pdf']) {
       const r = await mp.latex(doc, { engine: 'pdflatex', output });
       expect(r.status).toBe('fatal');
-      expect(r.diagnostics.map((d: any) => d.message)).toEqual(["engine 'pdflatex' is not one of 'latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'auto': TeX found no format pdflatex.fmt"]);
+      expect(r.diagnostics.map((d: any) => d.message)).toEqual(["engine 'pdflatex' is not one of 'latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'xelatex', 'xetex', 'auto': TeX found no format pdflatex.fmt"]);
       expect(r.diagnostics[0].help[0]).toMatch(/^pdfLaTeX is engine 'latex'/);
     }
     const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));

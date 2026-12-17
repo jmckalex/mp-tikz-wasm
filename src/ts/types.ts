@@ -5,7 +5,7 @@
 
 export type BundleName =
   | 'core' | 'cm-tfm' | 'cm-type1' | 'tex-plain' | 'latex-core' | 'latex-extra'
-  | 'opentype' | 'otf-fonts' | 'classico' | 'ghostscript' | 'latex-doc'
+  | 'opentype' | 'otf-fonts' | 'classico' | 'ghostscript' | 'latex-doc' | 'xetex'
   | (string & {});
 
 export interface BundleSpec {
@@ -27,7 +27,7 @@ export type PrefetchKind = 'metapost' | 'latex' | 'lualatex' | 'plain';
 /** How much a run writes to the console; each level includes the ones before it. */
 export type LogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
 /** Who produced a log record: an engine's own output, the bundle loader, or the library itself. */
-export type LogSource = 'metapost' | 'tex' | 'dvisvgm' | 'bibtex' | 'makeindex' | 'bundle' | 'host';
+export type LogSource = 'metapost' | 'tex' | 'dvisvgm' | 'xdvipdfmx' | 'bibtex' | 'makeindex' | 'bundle' | 'host';
 export interface LogRecord {
   level: Exclude<LogLevel, 'silent'>;
   source: LogSource;
@@ -96,7 +96,7 @@ export interface MetaPostOptions {
   /** Where the Ghostscript module's gs.mjs and gs.wasm are; default `ghostscript/` beside index.js. */
   ghostscriptBaseUrl?: string;
   /** Pre-loaded Emscripten module factories (e.g. for a single-file build); in-process mode only. */
-  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any> };
+  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any> };
   /** Custom bundle I/O (e.g. files embedded in the page); in-process mode only. */
   bundleIO?: { fetch(url: string): Promise<Uint8Array>; fetchSync?: (url: string) => Uint8Array; fetchJson(url: string): Promise<unknown> };
   /** Run in-process instead of in a Web Worker (default: worker in browsers, in-process in Node). */
@@ -238,16 +238,20 @@ export interface LatexRunOptions {
    *  plain.fmt. 'lualatex' and 'luatex' run LuaTeX in DVI mode (TeX Live's dvilualatex/dviluatex),
    *  which is what TikZ's graphdrawing library and \directlua need; text is set in the Type 1
    *  fonts unless the `opentype` bundle is loaded, which adds luaotfload and so \usepackage{fontspec}
-   *  with real OTF/TTF faces. 'auto' picks 'lualatex' when the source uses
+   *  with real OTF/TTF faces. 'xelatex' and 'xetex' run XeTeX (TeX Live's xelatex/xetex), which
+   *  needs the `xetex` bundle, and the `opentype` bundle for its default Latin Modern OpenType
+   *  fonts and fontspec: XeTeX writes XDV, which dvisvgm turns into SVG, or, with output 'pdf',
+   *  xdvipdfmx into the PDF, as xelatex runs it. 'auto' picks 'lualatex' when the source uses
    *  graphdrawing, \directlua or luacode, 'plain' for a \bye document, 'latex' otherwise. */
-  engine?: 'latex' | 'plain' | 'etex' | 'tex' | 'lualatex' | 'luatex' | 'auto';
+  engine?: 'latex' | 'plain' | 'etex' | 'tex' | 'lualatex' | 'luatex' | 'xelatex' | 'xetex' | 'auto';
   /** What the run produces: 'svg' (default; DVI, then one SVG per page through dvisvgm) or 'pdf'
-   *  (pdfTeX's or LuaTeX's own PDF back end: `pdf` in the result holds the document, `pages` is
-   *  empty, and the SVG options -- fonts, bbox, dvisvgmArgs, svg, pages -- do not apply). */
+   *  (pdfTeX's or LuaTeX's own PDF back end, or xdvipdfmx after XeTeX: `pdf` in the result holds
+   *  the document, `pages` is empty, and the SVG options -- fonts, bbox, dvisvgmArgs, svg, pages --
+   *  do not apply). */
   output?: 'svg' | 'pdf';
   /** PGF system driver. 'dvisvgm' (default) prepends \def\pgfsysdriver{pgfsys-dvisvgm.def} so TikZ
    *  draws with SVG specials -- with output 'pdf', the driver that matches it instead
-   *  (pgfsys-pdftex.def or pgfsys-luatex.def); 'auto' leaves PGF's own choice (in DVI mode dvips,
+   *  (pgfsys-pdftex.def, pgfsys-luatex.def or pgfsys-xetex.def); 'auto' leaves PGF's own choice (in DVI mode dvips,
    *  whose PostScript specials need Ghostscript and are ignored here). */
   pgfDriver?: 'dvisvgm' | 'auto';
   /** The pre-warmed format: 'auto' (default) runs documents that load tikz, pgfplots or tikz-cd with
@@ -290,9 +294,11 @@ export interface LatexResult {
    *  bytes, then decode. */
   texLogBytes?: Uint8Array;
   dvisvgmLog: string;
+  /** xdvipdfmx's output, when it wrote the PDF (engine 'xelatex' or 'xetex' with output 'pdf'). */
+  driverLog?: string;
   diagnostics: Diagnostic[];
-  stats: { totalMs: number; texMs: number; dvisvgmMs: number; texSetupMs: number; texMainMs: number; instantiateMs: number };
-  /** The format that ran the document ('latex', 'tikz', 'etex', 'plain', 'dvilualatex', 'dviluatex'). */
+  stats: { totalMs: number; texMs: number; dvisvgmMs: number; texSetupMs: number; texMainMs: number; instantiateMs: number; driverMs?: number };
+  /** The format that ran the document ('latex', 'tikz', 'etex', 'plain', 'dvilualatex', 'dviluatex', 'xelatex', 'xetex'). */
   format: string;
   /** The files TeX wrote beside the document (.aux, .toc, .out, .idx, ...), apart from the
    *  output and the .log. A file passed in `files` is among them when TeX wrote it again, so one

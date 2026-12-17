@@ -446,10 +446,11 @@ picture. No `\write18` (no engine module can start a process at all:
 `npm run check-nosystem`; `test/e2e/sandbox.test.ts` tries every way out a
 document has), no interactive error recovery, no minted (it needs Python), no
 biber (BibTeX and natbib, or a `thebibliography` the host writes, instead).
-The `runScript` and `makeText` callbacks force in-process mode. XeTeX is not
-included — OpenType fonts come from LuaTeX instead, see below. OpenType
-shaping is luaotfload's Lua `mode=node`, not HarfBuzz (this is `luatex`, not
-`luahbtex`), so `mode=harf` and Graphite features are out.
+The `runScript` and `makeText` callbacks force in-process mode. Under LuaTeX,
+OpenType shaping is luaotfload's Lua `mode=node`, not HarfBuzz (this is
+`luatex`, not `luahbtex`), so `mode=harf` and Graphite features are out there;
+XeTeX (`engine: 'xelatex'`, the opt-in `xetex` bundle: docs/08 §4.5) shapes
+with HarfBuzz and Graphite2 and finds fonts through fontconfig.
 
 ### PostScript: PSTricks and EPS
 

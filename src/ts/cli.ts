@@ -32,10 +32,12 @@ const HELP = `Usage: mpost-wasm [OPTION]... [MPNAME[.mp]] [COMMANDS]
   --bundles=DIR         directory containing the bundles (default: next to this package)
   --stdout              print the first figure to stdout instead of writing files
   --latex               DOC.tex -> DOC-1.svg, DOC-2.svg ... (LaTeX); --plain for plain TeX
-  --engine=NAME         latex | lualatex | luatex | plain | tex | auto (default auto: lualatex when
-                        the document uses graphdrawing or \directlua)
+  --engine=NAME         latex | lualatex | luatex | xelatex | xetex | plain | tex | auto (default
+                        auto: lualatex when the document uses graphdrawing or \directlua);
+                        xelatex and xetex load the xetex and OpenType bundles
   --fonts=paths|woff2   how text is emitted in --latex mode (default paths)
-  --pdf                 with --latex: write DOC.pdf (pdfTeX's or LuaTeX's own PDF output)
+  --pdf                 with --latex: write DOC.pdf (pdfTeX's or LuaTeX's own PDF output, or
+                        xdvipdfmx's after XeTeX)
                         instead of SVG pages; with --stdout, the PDF goes to stdout
   --opentype            load the OpenType bundles so \\usepackage{fontspec} works under
                         --engine=lualatex; off by default because LaTeX initialises
@@ -63,7 +65,7 @@ function parseArgs(argv: string[]) {
     jobname: '' , tex: 'auto' as TexEngine, internals: {} as Record<string, string | number>,
     halt: false, recorder: false, troff: false, format: '' as '' | OutputFormat, texmf: '', bundles: '', opentype: false,
     stdout: false, file: '', commands: '', help: false, version: false, dvitomp: false,
-    latex: false, plain: false, pdf: false, engine: 'auto' as 'auto' | 'latex' | 'lualatex' | 'luatex' | 'plain' | 'tex', fonts: 'paths' as 'paths' | 'woff2',
+    latex: false, plain: false, pdf: false, engine: 'auto' as 'auto' | 'latex' | 'lualatex' | 'luatex' | 'xelatex' | 'xetex' | 'plain' | 'tex', fonts: 'paths' as 'paths' | 'woff2',
     verbose: 0, quiet: false, logLevel: '' as '' | LogLevel,
     prerender: false, figures: '', base: '', force: false, dryRun: false, args: [] as string[],
   };
@@ -154,7 +156,9 @@ async function main() {
   const mp = await MetaPost.create({
     numberSystem: o.numbersystem, tex: o.tex, interaction: o.interaction, haltOnError: o.halt,
     texmfDir: o.texmf || undefined, bundleBaseUrl: o.bundles ? 'file://' + path.resolve(o.bundles) + '/' : undefined,
-    bundles: o.opentype ? [...DEFAULT_BUNDLES, 'opentype', 'otf-fonts'] : undefined,
+    // XeTeX: its own bundle, and the OpenType fonts its formats default to (Latin Modern, LM Math)
+    bundles: o.engine === 'xelatex' || o.engine === 'xetex' ? [...DEFAULT_BUNDLES, 'xetex', 'opentype', 'otf-fonts']
+      : o.opentype ? [...DEFAULT_BUNDLES, 'opentype', 'otf-fonts'] : undefined,
     deterministic: false, logLevel, logger,
   });
   if (o.version) { console.log(`MetaPost ${mp.version.metapost} (mp-tikz-wasm) with ${mp.version.tex}`); mp.dispose(); return; }

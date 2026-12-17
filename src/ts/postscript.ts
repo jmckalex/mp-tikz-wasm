@@ -12,8 +12,9 @@
  * those are worth a warning, so the specials are read from the DVI and sorted.
  */
 
-/** Every special (`xxx1`–`xxx4`) in a DVI file, in order. The opcodes are
- *  walked rather than the bytes searched, since typeset text is raw bytes too. */
+/** Every special (`xxx1`–`xxx4`) in a DVI or XeTeX XDV file, in order. The opcodes are
+ *  walked rather than the bytes searched, since typeset text is raw bytes too. XDV's own
+ *  opcodes (250–255, as xdvipdfmx's dvi.c reads them) never occur in a DVI file. */
 export function dviSpecials(b: Uint8Array): string[] {
   const u = (o: number, n: number) => { let v = 0; for (let i = 0; i < n; i++) v = v * 256 + b[o + i]; return v; };
   const latin1 = new TextDecoder('latin1');
@@ -40,6 +41,17 @@ export function dviSpecials(b: Uint8Array): string[] {
     }
     if (op >= 243 && op <= 246) { p += op - 242 + 12; p += 2 + b[p] + b[p + 1]; continue; }  // fnt_def1-4
     if (op === 247) { p += 13; p += 1 + b[p]; continue; }               // pre
+    if (op === 250 || op === 251) continue;                             // XDV: begin_reflect, end_reflect
+    if (op === 252) {                                                   // XDV: native_font_def
+      p += 8; const flags = u(p, 2); p += 2; p += 1 + b[p] + 4;
+      for (const f of [0x0200, 0x1000, 0x2000, 0x4000]) if (flags & f) p += 4;   // colored, extend, slant, embolden
+      continue;
+    }
+    if (op === 253 || op === 254) {                                     // XDV: glyphs, text_and_glyphs
+      if (op === 254) p += 2 + 2 * u(p, 2);
+      p += 4; p += 2 + 10 * u(p, 2); continue;
+    }
+    if (op === 255) { p += 1; continue; }                               // pTeX dir
     break;                                                              // post (or anything unexpected): done
   }
   return out;

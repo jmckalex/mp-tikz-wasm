@@ -5,7 +5,7 @@
  * so that a runaway engine can be terminated there too: a synchronous wasm loop
  * cannot be interrupted from the thread it runs on.
  */
-import { MetaPostCore } from './core.js';
+import { MetaPostCore, type ToolName } from './core.js';
 import { BundleSet, browserIO } from './vfs/bundle.js';
 import { resolveBundleSpecs, DEFAULT_BUNDLES } from './bundles-config.js';
 import { Logger, DEFAULT_LOG_LEVEL } from './logger.js';
@@ -71,9 +71,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         const ghostscript = dvisvgmFactory && ghostscriptWanted(options.ghostscript, options.bundles ?? DEFAULT_BUNDLES)
           ? ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsBase).href, wasmUrl: new URL('gs.wasm', gsBase).href, fetch: (u) => io.fetch(u), log: (m) => logger?.info('host', m) })
           : undefined;
-        // bibtex.wasm and makeindex.wasm: imported on first use
+        // bibtex.wasm, makeindex.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use
         const toolFactories = new Map<string, Promise<any>>();
-        const tools = (name: 'bibtex' | 'makeindex') => { let f = toolFactories.get(name); if (!f) toolFactories.set(name, f = glue(`./${name}.mjs`)); return f; };
+        const tools = (name: ToolName) => { let f = toolFactories.get(name); if (!f) toolFactories.set(name, f = glue(`./${name}.mjs`)); return f; };
         core = new MetaPostCore({
           mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, tools, bundles: texmfDir ? undefined : bundles, texmfDir, options, logger,
           onProgress: (e) => post({ event: 'progress', data: e }),

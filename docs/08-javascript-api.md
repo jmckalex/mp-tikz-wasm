@@ -399,6 +399,46 @@ writes UTF-8 to the `.aux` and `.idx` as it is (not `^^c3^^b6`), which BibTeX
 and makeindex read literally: a UTF-8 citation key resolves, and UTF-8 index
 entries sort as on TeX Live.
 
+### 4.5 XeTeX: the `xetex` bundle
+
+`engine: 'xelatex'` (and `'xetex'`) runs XeTeX 0.999997 from the same pinned
+TeX Live 2025 source, built the way pdfTeX and LuaTeX are
+(`scripts/native-xetex.sh`, `scripts/build-xetex-wasm.sh`; `npm run
+build:xetex`), with HarfBuzz, Graphite2, ICU, TECkit and fontconfig. It needs
+the opt-in `xetex` bundle, and the `opentype` and `otf-fonts` bundles for the
+OpenType Latin Modern text and maths fonts its formats default to:
+
+```js
+const mp = await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'xetex', 'opentype', 'otf-fonts'] });
+const r = await mp.latex(doc, { engine: 'xelatex', output: 'pdf' });
+```
+
+| bundle | holds |
+| --- | --- |
+| `xetex` | `xelatex.fmt` and `xetex.fmt`, TeX Live's TECkit mappings (`tex-text`), ICU's data (`icudt76l.dat`, 21 MB: TeX Live's `xetex` has it compiled in), fontconfig's configuration (TeX Live's `texlive-fontconfig.conf` directories), `dvipdfmx.cfg` and the glyph lists |
+
+XeTeX writes XDV, as `xelatex -no-pdf` does. With `output: 'pdf'`,
+`xdvipdfmx.wasm` makes the PDF as xelatex runs it (`xdvipdfmx -q -E`); what
+it says comes back in `driverLog`, its warnings and errors as diagnostics. With
+SVG output dvisvgm reads the XDV, and PGF gets its dvisvgm driver, as for the
+other engines. dvisvgm does not read the `pdf:image` specials XeTeX writes for
+`\includegraphics` (TeX Live's native dvisvgm does not either), so images are
+left out of the SVG with a warning; `output: 'pdf'` has them.
+
+`scripts/golden-xetex.mjs` (`npm run test:golden:xetex`) is the gate: each
+case's PDF is byte-equal to TeX Live's xelatex XDV through the pinned
+xdvipdfmx, its pages render equal to TeX Live's own end-to-end PDF, and its SVG
+pages render equal to TeX Live's dvisvgm on the same document.
+
+**Fonts are found through fontconfig**, as on Linux. Its first use in an
+instance scans every font in the configured directories, so the first XeLaTeX
+run opens every face in the loaded font bundles: measured with the bundles
+above, 340 font files (22.8 MB) besides what the document itself needs. Its
+cache is then carried from run to run, like luaotfload's (the next run opened
+no file). A prebuilt cache shipped in the bundle would remove that first scan;
+not yet. A host's own font is used by file name (`\setmainfont{Charter.ttf}[Path=./]`
+after `addFiles()`), which does not go through fontconfig.
+
 ## 5. The CLI
 
 `mpost-wasm` should be a drop-in for `mpost` for the flags people actually use:

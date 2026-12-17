@@ -66,6 +66,8 @@ const DEFAULT_EXT: Record<number, string> = {
   [MpFtype.fontmap]: '.map', [MpFtype.encoding]: '.enc', [MPX_FTYPE_TFM]: '.tfm', [MPX_FTYPE_VF]: '.vf',
 };
 
+export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx';
+
 export interface CoreEnv {
   mplibFactory: MplibFactory;
   texFactory?: TexFactory;
@@ -74,8 +76,9 @@ export interface CoreEnv {
   dvisvgmFactory?: DvisvgmFactory;
   /** the Ghostscript module for dvisvgm's PostScript (ghostscript.ts), when enabled; null if it cannot be loaded */
   ghostscript?: () => Promise<Ghostscript | null>;
-  /** bibtex.wasm and makeindex.wasm, loaded on first use; undefined if this build has none */
-  tools?: (name: 'bibtex' | 'makeindex') => Promise<TexFactory | undefined>;
+  /** bibtex.wasm, makeindex.wasm, and xetex.wasm with its PDF driver xdvipdfmx.wasm (engine 'xelatex' /
+   *  'xetex'), loaded on first use; undefined if this build has none */
+  tools?: (name: ToolName) => Promise<TexFactory | undefined>;
   /** bundles merged into /texmf (browser, or Node without texmfDir) */
   bundles?: BundleSet;
   /** Node: real directory mounted at /texmf with NODEFS */
@@ -174,7 +177,7 @@ export class MetaPostCore {
     }
   }
 
-  /** Restore the font cache this instance has accumulated (LuaTeX runs only). */
+  /** Restore the font caches this instance has accumulated (LuaTeX's luaotfload, XeTeX's fontconfig). */
   private installTexmfVar(FS: EmscriptenFS): void {
     mkdirp(FS, TEXMF_VAR);
     if (!this.texmfVar.has(FONT_DB_PATH)) this.seedFontDb(FS);
@@ -198,7 +201,7 @@ export class MetaPostCore {
     }
   }
 
-  /** Keep whatever luaotfload wrote, so the next run starts warm. */
+  /** Keep whatever luaotfload or fontconfig wrote, so the next run starts warm. */
   private collectTexmfVar(FS: EmscriptenFS): void {
     const kept = new Map<string, Uint8Array>();
     try {
@@ -415,6 +418,12 @@ export class MetaPostCore {
     if (engine === 'auto') engine = needsLuaTeX(source) ? 'lualatex' : /\\bye\b/.test(source) ? 'plain' : 'latex';
     const lua = engine === 'lualatex' || engine === 'luatex';
     if (lua && !this.env.luatexFactory) throw new Error('mp-tikz-wasm: luatex.wasm is not available in this build');
+    // XeTeX writes XDV, as `xelatex -no-pdf` does; the PDF is xdvipdfmx's, the SVG dvisvgm's
+    const xe = engine === 'xelatex' || engine === 'xetex';
+    const xetexFactory = xe ? await this.env.tools?.('xetex') : undefined;
+    if (xe && !xetexFactory) throw new Error('mp-tikz-wasm: xetex.wasm is not available in this build');
+    const xdvipdfmxFactory = xe && pdfOut ? await this.env.tools?.('xdvipdfmx') : undefined;
+    if (xe && pdfOut && !xdvipdfmxFactory) throw new Error('mp-tikz-wasm: xdvipdfmx.wasm is not available in this build');
     // 'plain' is plain TeX with e-TeX (TeX Live's etex), which PGF requires;
     // 'tex' is Knuth-compatible plain.fmt without it (make-formats.mjs dumps it as plain.fmt,
     // progname tex); the LuaTeX engines use TeX Live's DVI-mode formats dvilualatex / dviluatex.
@@ -434,7 +443,7 @@ export class MetaPostCore {
     // or, for PDF output, the driver of the engine writing the PDF.
     let doc = source;
     if ((lo.pgfDriver ?? 'dvisvgm') === 'dvisvgm') {
-      const driver = !pdfOut ? 'pgfsys-dvisvgm.def' : lua ? 'pgfsys-luatex.def' : 'pgfsys-pdftex.def';
+      const driver = !pdfOut ? 'pgfsys-dvisvgm.def' : lua ? 'pgfsys-luatex.def' : xe ? 'pgfsys-xetex.def' : 'pgfsys-pdftex.def';
       const line = `\\def\\pgfsysdriver{${driver}}`;
       doc = source.startsWith('%&') ? source.replace(/^([^\n]*\n)/, `$1${line}`) : line + source;  // same first line: no line-number shift
     }
@@ -443,7 +452,8 @@ export class MetaPostCore {
     // 1. TeX → DVI
     let dvi: Uint8Array | null = null;
     let pdf: Uint8Array | null = null;
-    const outName = `${job}.${pdfOut ? 'pdf' : 'dvi'}`;
+    const texOut = xe ? 'xdv' : pdfOut ? 'pdf' : 'dvi';
+    const outName = `${job}.${texOut}`;
     let texLog = '';
     let texLogBytes: Uint8Array | undefined;
     const artifacts: Record<string, Uint8Array> = {};
@@ -452,22 +462,23 @@ export class MetaPostCore {
     let texWrote = new Set<string>();
     const date = lo.date instanceof Date ? lo.date.getTime() / 1000 : typeof lo.date === 'number' ? lo.date / 1000 : lo.date;
     if (typeof date === 'number' && !Number.isFinite(date)) throw new Error('mp-tikz-wasm: latex(): date is not a valid time');
-    const tex = await runTex(lua ? this.env.luatexFactory! : this.env.texFactory, {
-      program: lua ? '/bin/luatex' : '/bin/pdftex',
+    const tex = await runTex(lua ? this.env.luatexFactory! : xe ? xetexFactory! : this.env.texFactory, {
+      program: lua ? '/bin/luatex' : xe ? '/bin/xetex' : '/bin/pdftex',
       date,
+      env: xe ? XETEX_ENV : undefined,
       // LuaTeX has no -parse-first-line option (%& lines are honoured through texmf.cnf instead)
       // -output-format=pdf switches pdfTeX (\pdfoutput) or LuaTeX (\outputmode) to PDF after the
       // format is loaded, so the same formats serve both outputs and the source is left untouched
       // LuaTeX shows a fixed date in the local time zone unless told --utc (pdfTeX, under
       // FORCE_SOURCE_DATE, always uses UTC): without it a 'fixed' document's \time and PDF dates,
       // and \today west of Greenwich, depended on the host's time zone. 'now' keeps local time.
-      args: [`-fmt=${fmt}`, `-progname=${progname}`, '-interaction=nonstopmode', ...(lua ? (date === 'now' ? [] : ['--utc']) : ['-parse-first-line']), ...(pdfOut ? ['-output-format=pdf'] : []), `-jobname=${job}`, `${job}.tex`],
-      setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); if (lua) this.installTexmfVar(M.FS); this.copyUserFiles(M); writeFileDeep(M.FS, `/work/${job}.tex`, doc); M.FS.chdir('/work'); texWrote = trackWrites(M.FS); },
+      args: [`-fmt=${fmt}`, `-progname=${progname}`, '-interaction=nonstopmode', ...(lua ? (date === 'now' ? [] : ['--utc']) : ['-parse-first-line']), ...(xe ? ['-no-pdf'] : pdfOut ? ['-output-format=pdf'] : []), `-jobname=${job}`, `${job}.tex`],
+      setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); if (lua || xe) this.installTexmfVar(M.FS); this.copyUserFiles(M); writeFileDeep(M.FS, `/work/${job}.tex`, doc); M.FS.chdir('/work'); texWrote = trackWrites(M.FS); },
       collect: (M) => {
-        if (lua) this.collectTexmfVar(M.FS);
+        if (lua || xe) this.collectTexmfVar(M.FS);
         let out: Uint8Array | null;
         try { out = M.FS.readFile(`/work/${outName}`, { encoding: 'binary' }) as Uint8Array; } catch { out = null; }
-        if (pdfOut) pdf = out; else dvi = out;
+        if (texOut === 'pdf') pdf = out; else dvi = out;
         try { texLog = M.FS.readFile(`/work/${job}.log`, { encoding: 'utf8' }) as string; } catch { texLog = ''; }
         try { texLogBytes = M.FS.readFile(`/work/${job}.log`, { encoding: 'binary' }) as Uint8Array; } catch { texLogBytes = undefined; }
         for (const p of listFiles(M.FS, '/work')) {
@@ -479,8 +490,9 @@ export class MetaPostCore {
       },
       onLine: (l) => { this.env.onLog?.(l); this.logger.debug('tex', l); },
     });
-    const written = (pdfOut ? pdf : dvi) as Uint8Array | null;
-    this.logger.info('host', `TeX: ${written ? `${written.length}-byte ${pdfOut ? 'PDF' : 'DVI'}` : `no ${pdfOut ? 'PDF' : 'DVI'}`} in ${ms(tex.ms)}${tex.exitCode ? `, exit ${tex.exitCode}` : ''}`);
+    const written = (texOut === 'pdf' ? pdf : dvi) as Uint8Array | null;
+    const kind = texOut.toUpperCase();
+    this.logger.info('host', `TeX: ${written ? `${written.length}-byte ${kind}` : `no ${kind}`} in ${ms(tex.ms)}${tex.exitCode ? `, exit ${tex.exitCode}` : ''}`);
     // the log's bytes, where TeX broke a line inside a letter (texLog has lost it)
     const diagnostics = parseTexLogDocument(texLogBytes?.length ? texLogBytes : texLog || tex.log, `${job}.tex`).filter((d) => {
       // environmental noise, not the document's doing: there is never a shell here
@@ -502,11 +514,45 @@ export class MetaPostCore {
     const danglingPages: string[] = [];
     let dvisvgmLog = '';
     let dvisvgmMs = 0;
-    // 2. DVI → SVG (PDF output is finished: TeX wrote it)
+    let driverLog: string | undefined;
+    let driverMs: number | undefined;
+    // 2. XDV → PDF: xdvipdfmx, as xelatex runs it (`xdvipdfmx -q -E`), beside what TeX wrote
+    if (xe && pdfOut && dvi) {
+      const xdv: Uint8Array = dvi;
+      this.progress({ phase: 'rendering', detail: 'xdvipdfmx' });
+      const r = await runTex(xdvipdfmxFactory!, {
+        program: '/bin/xdvipdfmx',
+        date,
+        args: ['-q', '-E', '-o', `${job}.pdf`, `${job}.xdv`],
+        setup: (M) => {
+          mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); this.copyUserFiles(M);
+          for (const [name, data] of Object.entries(artifacts)) writeFileDeep(M.FS, `/work/${name}`, data);
+          writeFileDeep(M.FS, `/work/${job}.xdv`, xdv); M.FS.chdir('/work');
+        },
+        collect: (M) => { try { pdf = M.FS.readFile(`/work/${job}.pdf`, { encoding: 'binary' }) as Uint8Array; } catch { pdf = null; } },
+        onLine: (l) => { this.env.onLog?.(l); this.logger.debug('xdvipdfmx', l); },
+      });
+      driverLog = r.log; driverMs = r.ms;
+      this.logger.info('host', `xdvipdfmx: ${pdf ? `${(pdf as Uint8Array).length}-byte PDF` : 'no PDF'} in ${ms(r.ms)}${r.exitCode ? `, exit ${r.exitCode}` : ''}`);
+      // its warnings, and the error that stopped it (`xdvipdfmx:fatal: ...`)
+      const said = new Set<string>();
+      for (const x of r.log.matchAll(/^xdvipdfmx:(warning|fatal): (.*)$/gm)) {
+        const message = `xdvipdfmx: ${x[2].trim()}`;
+        if (!said.has(message)) diagnostics.push({ severity: x[1] === 'fatal' ? 'error' : 'warning', source: 'host', message });
+        said.add(message);
+      }
+      // a fatal error can leave the start of a PDF behind (its 15-byte header): no PDF, an error
+      if (!pdf || r.exitCode !== 0 || /^xdvipdfmx:fatal:/m.test(r.log)) {
+        pdf = null;
+        status = 'error';
+        if (!diagnostics.some((d) => d.severity === 'error')) diagnostics.push({ severity: 'error', source: 'host', message: `xdvipdfmx failed (exit ${r.exitCode}): ${r.log.slice(-300) || 'no output'}` });
+      }
+    }
+    // 3. DVI → SVG (PDF output is finished: TeX, or xdvipdfmx, wrote it)
     if (pdfOut) {
-      if (!pdf) {
+      if (!pdf && !(xe && dvi)) {
         status = diagnostics.some((d) => d.severity === 'error') ? 'error' : 'fatal';
-        if (!diagnostics.length) diagnostics.push(noOutputDiagnostic('PDF', tex.exitCode, tex.log, engine, fmt));
+        if (!diagnostics.length) diagnostics.push(noOutputDiagnostic(xe ? 'XDV' : 'PDF', tex.exitCode, tex.log, engine, fmt));
       }
     } else if (dvi) {
       const dviBytes: Uint8Array = dvi;
@@ -515,12 +561,16 @@ export class MetaPostCore {
       const args = ['--no-mktexmf', '--exact-bbox', this.logger.enabled('debug') ? '-v7' : '-v3', `--page=${lo.pages === undefined || lo.pages === 'all' ? '1-' : String(lo.pages)}`, '-o', `${job}-%p.svg`];
       if (lo.fonts === 'woff2') args.push('--font-format=woff2'); else args.push('--no-fonts');
       if (lo.bbox) args.push(`--bbox=${lo.bbox}`);
-      args.push(...(lo.dvisvgmArgs ?? []), `${job}.dvi`);
+      args.push(...(lo.dvisvgmArgs ?? []), outName);
       // PostScript that dvisvgm can only draw through Ghostscript (postscript.ts).
       // Nearly every LaTeX DVI has some PostScript that draws nothing (the l3
       // kernel's header, hyperref's pdfmarks); Ghostscript is loaded only for the
       // rest, so every other document renders exactly as without it.
-      const lost = describeLostPostScript(dviSpecials(dviBytes));
+      const specials = dviSpecials(dviBytes);
+      const lost = describeLostPostScript(specials);
+      // XeTeX hands \includegraphics to xdvipdfmx (`pdf:image`), which dvisvgm does not read, natively either
+      const images = xe ? specials.filter((x) => /^pdf:image\b/.test(x)).length : 0;
+      if (images) diagnostics.push({ severity: 'warning', source: 'host', message: `${plural(images, 'image')} left out of the SVG: XeTeX passes images to its PDF driver (xdvipdfmx), and dvisvgm does not read them`, help: ["output: 'pdf' includes them"] });
       const gs = lost && this.env.ghostscript ? await this.env.ghostscript() : null;
       if (gs) this.logger.info('host', `PostScript (${lost}): dvisvgm runs it through Ghostscript`);
       let r: Awaited<ReturnType<typeof runDvisvgm>>;
@@ -534,7 +584,7 @@ export class MetaPostCore {
             // what TeX wrote beside the job (an EPS from filecontents, say), as a native
             // dvisvgm run in the same directory would see it
             for (const [name, data] of Object.entries(artifacts)) writeFileDeep(M.FS, `/work/${name}`, data);
-            writeFileDeep(M.FS, `/work/${job}.dvi`, dviBytes); M.FS.chdir('/work');
+            writeFileDeep(M.FS, `/work/${outName}`, dviBytes); M.FS.chdir('/work');
             // Ghostscript runs a document's PostScript without SAFER (dvisvgm asks for
             // -dDELAYSAFER and never sets it), so it gets only in-memory trees: /work, and
             // /texmf unless that is a real directory (texmfDir, mounted with NODEFS)
@@ -587,14 +637,14 @@ export class MetaPostCore {
       }
     } else {
       status = diagnostics.some((d) => d.severity === 'error') ? 'error' : 'fatal';
-      if (!diagnostics.length) diagnostics.push(noOutputDiagnostic('DVI', tex.exitCode, tex.log, engine, fmt));
+      if (!diagnostics.length) diagnostics.push(noOutputDiagnostic(xe ? 'XDV' : 'DVI', tex.exitCode, tex.log, engine, fmt));
     }
     const totalMs = now() - t0;
     this.report(diagnostics);
     this.logger.info('host', pdfOut
       ? `latex ${job}.tex: ${status}, ${pdf ? `${(pdf as Uint8Array).length}-byte PDF` : 'no PDF'} in ${ms(totalMs)}`
       : `latex ${job}.tex: ${status}, ${plural(pages.length, 'page')} in ${ms(totalMs)} (TeX ${ms(tex.ms)}, dvisvgm ${ms(dvisvgmMs)})`);
-    return { status, pages, ...(pdf ? { pdf: pdf as Uint8Array } : {}), log: tex.log, texLog, ...(texLogBytes ? { texLogBytes } : {}), dvisvgmLog, diagnostics, stats: { totalMs, texMs: tex.ms, dvisvgmMs, texSetupMs: tex.setupMs, texMainMs: tex.mainMs, instantiateMs: tex.ms - tex.setupMs - tex.mainMs }, format: fmt, artifacts };
+    return { status, pages, ...(pdf ? { pdf: pdf as Uint8Array } : {}), log: tex.log, texLog, ...(texLogBytes ? { texLogBytes } : {}), dvisvgmLog, ...(driverLog !== undefined ? { driverLog } : {}), diagnostics, stats: { totalMs, texMs: tex.ms, dvisvgmMs, texSetupMs: tex.setupMs, texMainMs: tex.mainMs, instantiateMs: tex.ms - tex.setupMs - tex.mainMs, ...(driverMs !== undefined ? { driverMs } : {}) }, format: fmt, artifacts };
   }
 
   /**
@@ -757,8 +807,11 @@ function now(): number { return typeof performance !== 'undefined' ? performance
 function ftypeName(t: number): string { return t === MPX_FTYPE_TFM ? 'tfm' : t === MPX_FTYPE_VF ? 'vf' : MP_FTYPE_NAMES[t] ?? String(t); }
 
 /** latex()'s engine names (LatexRunOptions.engine), and the bundle that has each format. */
-const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'auto'];
-const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-plain', plain: 'tex-plain', dvilualatex: 'luatex', dviluatex: 'luatex', tikz: 'tikz-snapshot' };
+const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'xelatex', 'xetex', 'auto'];
+const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-plain', plain: 'tex-plain', dvilualatex: 'luatex', dviluatex: 'luatex', tikz: 'tikz-snapshot', xelatex: 'xetex', xetex: 'xetex' };
+/** Where xetex.wasm finds fontconfig's configuration (the `xetex` bundle's, TeX Live's font
+ *  directories) and ICU's data, which TeX Live's xetex has compiled in */
+const XETEX_ENV = { FONTCONFIG_FILE: `${TEXMF_ROOT}/fonts/conf/fonts.conf`, ICU_DATA: `${TEXMF_ROOT}/icu` };
 
 /**
  * The error for a TeX run that wrote no DVI or PDF and logged no error. TeX that cannot load its
@@ -766,10 +819,10 @@ const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-
  * latex() does not know (the format is the name, `pdflatex.fmt` for 'pdflatex'), or the bundle
  * with the format is not loaded.
  */
-function noOutputDiagnostic(what: 'DVI' | 'PDF', exitCode: number, terminal: string, engine: string, fmt: string): Diagnostic {
+function noOutputDiagnostic(what: 'DVI' | 'XDV' | 'PDF', exitCode: number, terminal: string, engine: string, fmt: string): Diagnostic {
   if (/^I can't find the format file `[^']*'!$/m.test(terminal)) {
     if (!LATEX_ENGINES.includes(engine)) return { severity: 'error', source: 'tex', message: `engine '${engine}' is not one of ${LATEX_ENGINES.map((e) => `'${e}'`).join(', ')}: TeX found no format ${fmt}.fmt`,
-      help: ["pdfLaTeX is engine 'latex' (with output: 'pdf' for a PDF) and LuaLaTeX is 'lualatex'; there is no XeTeX here"] };
+      help: ["pdfLaTeX is engine 'latex' (with output: 'pdf' for a PDF), LuaLaTeX is 'lualatex' and XeLaTeX is 'xelatex'"] };
     return { severity: 'error', source: 'tex', message: `TeX found no format ${fmt}.fmt: ${FORMAT_BUNDLE[fmt] ? `the '${FORMAT_BUNDLE[fmt]}' bundle, which has it, is not loaded` : 'no bundle loaded here has it'}` };
   }
   return { severity: 'error', source: 'tex', message: `TeX produced no ${what} (exit ${exitCode})` };
