@@ -71,11 +71,14 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         const ghostscript = dvisvgmFactory && ghostscriptWanted(options.ghostscript, options.bundles ?? DEFAULT_BUNDLES)
           ? ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsBase).href, wasmUrl: new URL('gs.wasm', gsBase).href, fetch: (u) => io.fetch(u), log: (m) => logger?.info('host', m) })
           : undefined;
+        // ps2pdf()'s Ghostscript, with pdfwrite (the lean-pdf build): fetched on its first call only
+        const gsPdfBase = options.ghostscriptPdfBaseUrl ?? new URL('./ghostscript-pdf/', baseUrl).href;
+        const ghostscriptPdf = ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsPdfBase).href, wasmUrl: new URL('gs.wasm', gsPdfBase).href, fetch: (u) => io.fetch(u), log: (m) => logger?.info('host', m) });
         // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use
         const toolFactories = new Map<string, Promise<any>>();
         const tools = (name: ToolName) => { let f = toolFactories.get(name); if (!f) toolFactories.set(name, f = glue(`./${name}.mjs`)); return f; };
         core = new MetaPostCore({
-          mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, tools, bundles: texmfDir ? undefined : bundles, texmfDir, options, logger,
+          mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, ghostscriptPdf, tools, bundles: texmfDir ? undefined : bundles, texmfDir, options, logger,
           onProgress: (e) => post({ event: 'progress', data: e }),
           onLog: (line) => post({ event: 'log', data: line }),
         });

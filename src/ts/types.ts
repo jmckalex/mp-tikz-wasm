@@ -95,8 +95,14 @@ export interface MetaPostOptions {
   ghostscript?: boolean;
   /** Where the Ghostscript module's gs.mjs and gs.wasm are; default `ghostscript/` beside index.js. */
   ghostscriptBaseUrl?: string;
+  /**
+   * Where ps2pdf()'s Ghostscript module (gs.mjs and gs.wasm: the lean-pdf build, with the
+   * pdfwrite device; AGPL) is; default `ghostscript-pdf/` beside index.js. It is loaded only
+   * when ps2pdf() is called, whatever `ghostscript` and `bundles` say.
+   */
+  ghostscriptPdfBaseUrl?: string;
   /** Pre-loaded Emscripten module factories (e.g. for a single-file build); in-process mode only. */
-  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any> };
+  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; ghostscriptPdf?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any> };
   /** Custom bundle I/O (e.g. files embedded in the page); in-process mode only. */
   bundleIO?: { fetch(url: string): Promise<Uint8Array>; fetchSync?: (url: string) => Uint8Array; fetchJson(url: string): Promise<unknown> };
   /** Run in-process instead of in a Web Worker (default: worker in browsers, in-process in Node). */
@@ -396,7 +402,7 @@ export interface Ps2pdfOptions {
 
 export interface Ps2pdfResult {
   /** 'ok'; 'warning' when Ghostscript printed warnings; 'error' when it failed, wrote no PDF, or
-   *  the Ghostscript module has no pdfwrite device (the pinned lean one has none). */
+   *  its module could not be loaded or has no pdfwrite device (the diagnostics say which). */
   status: Status;
   exitCode: number;
   pdf: Uint8Array | null;

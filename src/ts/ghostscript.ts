@@ -11,6 +11,11 @@
  * is loaded only by a document whose DVI carries PostScript worth running
  * (postscript.ts), only when the `ghostscript` bundle is enabled.
  *
+ * ps2pdf() (core.ts) uses a second module, the lean-pdf build with the pdfwrite
+ * device (the second section of vendor/GHOSTSCRIPT.lock, dist/ghostscript-pdf/),
+ * through the same class: loaded only when ps2pdf() is called, one Ghostscript
+ * instance per conversion (runJob). dvisvgm keeps the lean module.
+ *
  * Ghostscript opens files itself (an EPS goes in as `(fig.eps) run`), so for
  * each dvisvgm run its /work and /texmf are mounted into the Ghostscript
  * module with Emscripten's PROXYFS. One module serves every document in turn:
@@ -222,6 +227,9 @@ export function compileGhostscript(key: string, bytes: () => Promise<Uint8Array>
   return p;
 }
 
+/** A lazy loader (ghostscriptLoader); `error` says why it returned null, once loading has failed. */
+export type GhostscriptLoader = (() => Promise<Ghostscript | null>) & { error?: string };
+
 /**
  * A lazy loader for one engine: nothing is fetched until a document needs
  * Ghostscript; then the glue is imported, gs.wasm compiled (once per process)
@@ -234,10 +242,10 @@ export function ghostscriptLoader(o: {
   fetch: (url: string) => Promise<Uint8Array>;
   factory?: GhostscriptFactory;
   log?: (message: string) => void;
-}): () => Promise<Ghostscript | null> {
+}): GhostscriptLoader {
   let current: Ghostscript | null = null;
   let failed = false;
-  return async () => {
+  const load: GhostscriptLoader = async () => {
     if (failed) return null;
     if (current && !current.broken) return current;
     try {
@@ -247,10 +255,12 @@ export function ghostscriptLoader(o: {
       return current;
     } catch (e: any) {
       failed = true;
-      o.log?.(`Ghostscript could not be loaded from ${o.wasmUrl}: ${e?.message ?? e}`);
+      load.error = `Ghostscript could not be loaded from ${o.wasmUrl}: ${e?.message ?? e}`;
+      o.log?.(load.error);
       return null;
     }
   };
+  return load;
 }
 
 /** Whether these options turn Ghostscript on: the option itself, or the `ghostscript` bundle in the list. */

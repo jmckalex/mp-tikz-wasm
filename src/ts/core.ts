@@ -7,7 +7,7 @@ import { MpJob, MpFtype, MP_FTYPE_NAMES, MPX_FTYPE_TFM, MPX_FTYPE_VF, mpxAddPath
 import { runTex, type TexFactory, type TexModule } from './texengine.js';
 import { runDvisvgm, type DvisvgmFactory } from './dvisvgm.js';
 import { dviSpecials, describeLostPostScript } from './postscript.js';
-import type { Ghostscript } from './ghostscript.js';
+import type { Ghostscript, GhostscriptLoader } from './ghostscript.js';
 import { BundleSet, TEXMF_ROOT } from './vfs/bundle.js';
 import { listFiles, mkdirp, writeFileDeep, isUnloadedLazy, ensureLoaded, trackWrites, type EmscriptenFS } from './vfs/lazyfs.js';
 import { scanTexBlocks, scanInputs, type TexBlock } from './tex/scanner.js';
@@ -77,6 +77,9 @@ export interface CoreEnv {
   dvisvgmFactory?: DvisvgmFactory;
   /** the Ghostscript module for dvisvgm's PostScript (ghostscript.ts), when enabled; null if it cannot be loaded */
   ghostscript?: () => Promise<Ghostscript | null>;
+  /** the Ghostscript module with pdfwrite for ps2pdf() (the lean-pdf build, dist/ghostscript-pdf/),
+   *  loaded on ps2pdf()'s first call; null, with its `error`, if it cannot be loaded */
+  ghostscriptPdf?: GhostscriptLoader;
   /** bibtex.wasm, makeindex.wasm, dvips.wasm, and xetex.wasm with its PDF driver xdvipdfmx.wasm (engine
    *  'xelatex' / 'xetex'), loaded on first use; undefined if this build has none */
   tools?: (name: ToolName) => Promise<TexFactory | undefined>;
@@ -737,9 +740,10 @@ export class MetaPostCore {
 
   /**
    * PostScript to PDF, as ps2pdf does it (ps2pdf.ts: its arguments, plus -dOmitInfoDate -dOmitID
-   * -dOmitXMP and every font embedded, unless `plain`). Needs the Ghostscript module (the
-   * `ghostscript` option or bundle) built with the pdfwrite device; the lean module pinned for
-   * dvisvgm has none (bbox and nullpage only), and then this says so. One interpreter per call.
+   * -dOmitXMP and every font embedded, unless `plain`). Runs on the Ghostscript module with
+   * pdfwrite (env.ghostscriptPdf: the pinned lean-pdf build, loaded on the first call, whatever
+   * the `ghostscript` option and bundles say; dvisvgm's lean module has no pdfwrite). A module
+   * without pdfwrite, or none, gives an 'error' result that says so. One interpreter per call.
    */
   async ps2pdf(o: Ps2pdfOptions): Promise<Ps2pdfResult> {
     const t0 = now();
@@ -750,12 +754,16 @@ export class MetaPostCore {
       this.logger.info('host', `ps2pdf: error, no PDF in ${ms(now() - t0)}`);
       return { status: 'error', exitCode, pdf: null, log, diagnostics, stats: { totalMs: now() - t0 } };
     };
-    const gs = await this.env.ghostscript?.();
-    if (!gs) return fail('ps2pdf needs the Ghostscript module, which is not loaded', ["turn it on with MetaPost.create({ ghostscript: true }) or the 'ghostscript' bundle"]);
+    const load = this.env.ghostscriptPdf;
+    const gs = load ? await load() : null;
+    if (!gs) {
+      return fail(`ps2pdf needs Ghostscript with pdfwrite: ${load?.error ?? (load ? 'its module could not be loaded' : 'this build has no module for it')}`,
+        ["ps2pdf loads gs.mjs and gs.wasm from ghostscript-pdf/ beside index.js (the lean-pdf build pinned in vendor/GHOSTSCRIPT.lock; scripts/build-ghostscript.sh puts it there), or from ghostscriptPdfBaseUrl; modules.ghostscriptPdf gives its factory"]);
+    }
     const devices = gs.devices();
     if (!devices.includes('pdfwrite')) {
       return fail(`this Ghostscript module has no pdfwrite device (its output devices: ${devices.join(', ') || 'none'}), and ps2pdf needs one`,
-        ["the Ghostscript pinned with mp-tikz-wasm is the port's lean build, made for dvisvgm's PostScript, which writes no files; ps2pdf needs a build with pdfwrite (its gs.mjs and gs.wasm in ghostscriptBaseUrl, or its factory as modules.ghostscript)"]);
+        ["ps2pdf's module is the lean-pdf build pinned with mp-tikz-wasm (ghostscript-pdf/ beside index.js); one in ghostscriptPdfBaseUrl, or given as modules.ghostscriptPdf, needs pdfwrite too (dvisvgm's lean build, in ghostscript/, has none)"]);
     }
     this.progress({ phase: 'running', detail: 'ps2pdf' });
     const ps = typeof o.ps === 'string' ? Uint8Array.from(o.ps, (c) => c.charCodeAt(0) & 255) : o.ps;

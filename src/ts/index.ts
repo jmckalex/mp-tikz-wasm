@@ -79,6 +79,9 @@ class InProcessBackend implements Backend {
     const ghostscript = dvisvgmFactory && ghostscriptWanted(o.ghostscript, o.bundles ?? DEFAULT_BUNDLES)
       ? ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsBase).href, wasmUrl: new URL('gs.wasm', gsBase).href, fetch: (u) => io.fetch(u), factory: o.modules?.ghostscript as GhostscriptFactory | undefined, log: (m) => this.logger.info('host', m) })
       : undefined;
+    // ps2pdf()'s Ghostscript, with pdfwrite (the lean-pdf build): fetched on its first call only
+    const gsPdfBase = o.ghostscriptPdfBaseUrl ?? new URL('./ghostscript-pdf/', here).href;
+    const ghostscriptPdf = ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsPdfBase).href, wasmUrl: new URL('gs.wasm', gsPdfBase).href, fetch: (u) => io.fetch(u), factory: o.modules?.ghostscriptPdf as GhostscriptFactory | undefined, log: (m) => this.logger.info('host', m) });
     // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use, so a host that never asks pays nothing
     const toolFactories = new Map<string, Promise<any>>();
     const tools = (name: ToolName) => {
@@ -87,7 +90,7 @@ class InProcessBackend implements Backend {
       return f;
     };
     this.core = new MetaPostCore({
-      mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, tools, bundles: this.bundles, texmfDir, options: o, logger: this.logger,
+      mplibFactory, texFactory, luatexFactory, dvisvgmFactory, ghostscript, ghostscriptPdf, tools, bundles: this.bundles, texmfDir, options: o, logger: this.logger,
       onProgress: (e) => this.emit('progress', e),
       onLog: (l) => this.emit('log', l),
     });
@@ -293,8 +296,9 @@ export class MetaPost {
   dvips(options: DvipsOptions): Promise<DvipsResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.dvips(options), 'dvips'), 'dvips')); }
   /**
    * PostScript to PDF, as ps2pdf, the same bytes every time and every font embedded by default (docs/08).
-   * Needs a Ghostscript module with pdfwrite (`ghostscript: true`, and `modules.ghostscript`
-   * when the pinned lean module, which has none, is not enough); without one, an 'error' result says so.
+   * Runs on the Ghostscript module with pdfwrite in ghostscript-pdf/ (the pinned lean-pdf build;
+   * `ghostscriptPdfBaseUrl`, `modules.ghostscriptPdf`), loaded on the first call; without it, an
+   * 'error' result says so.
    */
   ps2pdf(options: Ps2pdfOptions): Promise<Ps2pdfResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.ps2pdf(options), 'ps2pdf'), 'ps2pdf')); }
   private serialise<T>(task: () => Promise<T>): Promise<T> {

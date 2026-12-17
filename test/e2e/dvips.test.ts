@@ -1,17 +1,21 @@
 // dvips (dvips.wasm) and ps2pdf (Ghostscript with pdfwrite): latex()'s DVI to PostScript, the
 // whole document or one page, and PostScript to PDF. dvips reads its config.ps and .pro headers
-// from the opt-in `ghostscript` bundle. Run after `npm run build` and `npm run build:dvips`;
-// skipped where dvips.wasm was not built. scripts/golden-dvips.mjs compares the PostScript
-// with TeX Live's dvips byte for byte.
+// from the opt-in `ghostscript` bundle; ps2pdf() runs on the lean-pdf Ghostscript in
+// dist/ghostscript-pdf/ (vendor/GHOSTSCRIPT.lock, scripts/build-ghostscript.sh). Run after
+// `npm run build` and `npm run build:dvips`; skipped where dvips.wasm was not built, the PDF
+// itself where dist/ghostscript-pdf/ was not. scripts/golden-dvips.mjs compares the PostScript
+// with TeX Live's dvips and the PDF with native Ghostscript's, byte for byte.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(new URL('../..', import.meta.url).pathname);
 const built = fs.existsSync(path.join(REPO, 'dist/index.js'))
   && fs.existsSync(path.join(REPO, 'dist/dvips.wasm'))
   && fs.existsSync(path.join(REPO, 'dist/bundles/ghostscript/manifest.json'));
-const withGhostscript = built && fs.existsSync(path.join(REPO, 'dist/ghostscript/gs.wasm'));
+const withGhostscriptPdf = built && fs.existsSync(path.join(REPO, 'dist/ghostscript-pdf/gs.wasm'));
+const withLean = built && fs.existsSync(path.join(REPO, 'dist/ghostscript/gs.wasm'));
 
 // a colour that runs across the page break, a font met first on page 1, a papersize special on page 1 only
 const DOC = String.raw`\documentclass{article}
@@ -108,19 +112,59 @@ describe.skipIf(!built)('dvips', () => {
     expect((await mp.dvips({ dvi: lm.dvi })).status).toBe('ok');
   }, 60_000);
 
-  // The pinned gs.wasm is the lean build, without pdfwrite: ps2pdf() says so. With a module that
-  // has pdfwrite, the PDF is checked instead.
-  it.skipIf(!withGhostscript)('turns the PostScript into a PDF, or says why it cannot', async (ctx) => {
+  // ps2pdf() loads dist/ghostscript-pdf/ (lean-pdf: pdfwrite) on its first call, whatever the bundles say
+  it.skipIf(!withGhostscriptPdf)('turns the PostScript into a PDF, the same bytes every time, in-process and in a worker', async () => {
     const ps = (await mp.dvips({ dvi })).ps;
     const r = await mp.ps2pdf({ ps });
-    if (!r.pdf) {
-      expect(r.status).toBe('error');
-      expect(r.diagnostics[0].message).toMatch(/no pdfwrite device/);
-      ctx.skip();   // the PDF itself waits for a pinned Ghostscript with pdfwrite
-    }
-    expect(text(r.pdf).startsWith('%PDF-1.4')).toBe(true);
-    expect(text(r.pdf)).not.toMatch(/\/CreationDate|\/ID\s*\[|x:xmpmeta/);
+    expect(r.status).toBe('ok');
+    expect(r.diagnostics).toEqual([]);
+    const pdf = text(r.pdf);
+    expect(pdf.startsWith('%PDF-1.4\n')).toBe(true);
+    expect(pdf).not.toMatch(/\/CreationDate|\/ModDate|\/ID\s*\[|x:xmpmeta/);      // the reproducible mode
+    expect(pdf.match(/\/Type\s*\/Page\b/g)?.length).toBe(2);
+    expect(pdf).toMatch(/\/MediaBox\s*\[0 0 360 504\]/);                          // papersize=5in,7in
+    const descriptors = pdf.match(/\/Type\s*\/FontDescriptor\b/g)?.length ?? 0;
+    expect(descriptors).toBeGreaterThan(1);                                                  // CMR10, CMBX10
+    expect(pdf.match(/\/FontFile\d?\b/g)?.length).toBe(descriptors);                      // every font embedded
+    expect(records.some((m) => /^host: ps2pdf: ok, \d+-byte PDF/.test(m))).toBe(true);
     const again = await mp.ps2pdf({ ps });
     expect(Buffer.from(again.pdf).equals(Buffer.from(r.pdf))).toBe(true);
+    // a new instance, here in a worker_threads worker, loads its own module: the same bytes
+    const w = await MetaPost.create({ bundles: DEFAULT_BUNDLES, worker: true, logLevel: 'silent' });
+    try {
+      const wr = await w.ps2pdf({ ps });
+      expect(wr.status).toBe('ok');
+      expect(Buffer.from(wr.pdf).equals(Buffer.from(r.pdf))).toBe(true);
+    } finally { w.dispose(); }
+    // one page, from DviPages
+    const page = await mp.ps2pdf({ ps: (await mp.dvips({ dvi: new DviPages(dvi).pageDvi(2), page: 2 })).ps });
+    expect(page.status).toBe('ok');
+    expect(text(page.pdf).match(/\/Type\s*\/Page\b/g)?.length).toBe(1);
+    // plain: ps2pdf's arguments alone, so the dates are the clock's
+    const plain = await mp.ps2pdf({ ps, plain: true });
+    expect(plain.status).toBe('ok');
+    expect(text(plain.pdf)).toMatch(/\/CreationDate/);
+  }, 120_000);
+
+  it.skipIf(!withLean)('says so when the module has no pdfwrite', async () => {
+    const lean = await MetaPost.create({ bundles: DEFAULT_BUNDLES, logLevel: 'silent', ghostscriptPdfBaseUrl: pathToFileURL(path.join(REPO, 'dist/ghostscript/')).href });
+    try {
+      const r = await lean.ps2pdf({ ps: '%!PS\nshowpage\n' });
+      expect(r.status).toBe('error');
+      expect(r.pdf).toBeNull();
+      expect(r.diagnostics[0]).toMatchObject({ severity: 'error', source: 'ghostscript' });
+      expect(r.diagnostics[0].message).toMatch(/no pdfwrite device \(its output devices: bbox, nullpage\)/);
+    } finally { lean.dispose(); }
+  }, 60_000);
+
+  it('says so when the module cannot be loaded', async () => {
+    const none = await MetaPost.create({ bundles: DEFAULT_BUNDLES, logLevel: 'silent', ghostscriptPdfBaseUrl: pathToFileURL(path.join(REPO, 'dist/no-such-dir/')).href });
+    try {
+      const r = await none.ps2pdf({ ps: '%!PS\nshowpage\n' });
+      expect(r.status).toBe('error');
+      expect(r.pdf).toBeNull();
+      expect(r.diagnostics[0].message).toMatch(/^ps2pdf needs Ghostscript with pdfwrite: Ghostscript could not be loaded from .*no-such-dir\/gs\.wasm/);
+      expect(r.diagnostics[0].help?.[0]).toMatch(/ghostscript-pdf\//);
+    } finally { none.dispose(); }
   }, 60_000);
 });
