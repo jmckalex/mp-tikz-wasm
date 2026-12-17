@@ -389,7 +389,12 @@ out in the other order (wasm `/S /URI`, native `/URI /S`). pdfwrite copies them
 in `forall` order, which follows name-table positions, and those differ between
 the builds after that document's run (a small file with the same link matches;
 the order also flips with extra arguments on either side). Reported to the
-coordinator for the port; not patched here.
+coordinator for the port; not patched here. Gate 5b: the module's environment
+(LANG from navigator.language, `_` from thisProgram, USER/HOME/PATH/PWD, plus a
+4 KB variable), varied through a `modules.ghostscriptPdf` factory that answers
+WASI's environ calls, leaves the bytes of 05 (whole, page 1) and 03 page 1
+unchanged; a mutant environment with GS_OPTIONS=-dCompatibilityLevel=1.5 fails
+it, so the environment does reach Ghostscript. `ps2pdf()` sets no environment.
 
 Links between pages in one-page PDFs lead nowhere: hyperref's links become
 named destinations, and a one-page PDF defines only its own page's; the

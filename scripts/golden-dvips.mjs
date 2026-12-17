@@ -51,6 +51,11 @@
 //         on both sides); one page per page; no dates, /ID or XMP; every font embedded; every
 //         page's pixels and pdftotext equal to TeX Live's side (TeX Live dvips + Homebrew's
 //         Ghostscript, the reproducible mode).
+// Gate 5b (the module's environment): for the hyperref case (whole document and page 1) and the
+//         PSTricks case's page 1, ps2pdf() in two MetaPosts whose Ghostscript module has a
+//         different environment each, given through modules.ghostscriptPdf (its LANG, USER,
+//         LOGNAME, HOME, PATH, PWD and `_` of other lengths and values, one with a 4 KB variable
+//         more, and thisProgram): the same bytes as gate 5's.
 //
 //   node scripts/golden-dvips.mjs [case-name-substring...]
 import fs from 'node:fs';
@@ -178,6 +183,42 @@ const NATIVE_DIFF = {
     undo: (pdf) => Buffer.from(pdf.toString('latin1').replace(/\/A<<\/URI(\((?:[^()\\]|\\.)*\))\n\/S\/URI>>/g, '/A<</S/URI\n/URI$1>>'), 'latin1'),
   },
 };
+// Gate 5b: a host can change the module's environment. Emscripten's glue makes it from
+// navigator.language (LANG), thisProgram (`_`; process.argv[1] in Node) and fixed values (USER,
+// LOGNAME, HOME, PATH, PWD), and libc reads it once, at start-up, through WASI's environ_get,
+// into the module's own memory. withEnv() is a factory for modules.ghostscriptPdf that answers
+// those calls with the environment given, as a host could; `calls` shows it was asked.
+const ENV_CASES = { '03-pstricks': [1], '05-hyperref': [0, 1] };   // 0: the whole document
+const ENVS = [
+  { thisProgram: 'x', vars: { USER: 'u', LOGNAME: 'u', PATH: '/', PWD: '/', HOME: '/h', LANG: 'C.UTF-8', _: 'x' } },
+  { thisProgram: '/Applications/Some Host.app/Contents/Resources/app/node_modules/mp-tikz-wasm/dist/index.js',
+    vars: { USER: 'a.rather.long.user.name', LOGNAME: 'a.rather.long.user.name', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+      PWD: '/Users/a.rather.long.user.name/Documents/thesis', HOME: '/Users/a.rather.long.user.name', LANG: 'zh_Hant_TW.UTF-8',
+      _: '/Applications/Some Host.app/Contents/MacOS/Some Host', PADDING: 'x'.repeat(4096) } },
+];
+const gsPdfFactory = (await import(path.join(REPO, 'dist/ghostscript-pdf/gs.mjs'))).default;
+const envCalls = { n: 0 };
+const withEnv = ({ thisProgram, vars }) => (moduleArg) => {
+  const strs = Object.entries(vars).map(([k, v]) => new TextEncoder().encode(`${k}=${v}`));
+  return gsPdfFactory({ ...moduleArg, thisProgram, instantiateWasm: (imports, receive) => {
+    let memory;
+    const wasi = { ...imports.wasi_snapshot_preview1,
+      environ_sizes_get(countPtr, sizePtr) {
+        const dv = new DataView(memory.buffer);
+        dv.setUint32(countPtr, strs.length, true); dv.setUint32(sizePtr, strs.reduce((n, x) => n + x.length + 1, 0), true);
+        return 0;
+      },
+      environ_get(environPtr, bufPtr) {
+        envCalls.n++;
+        const dv = new DataView(memory.buffer), u8 = new Uint8Array(memory.buffer);
+        let p = bufPtr;
+        strs.forEach((x, i) => { dv.setUint32(environPtr + 4 * i, p, true); u8.set(x, p); u8[p + x.length] = 0; p += x.length + 1; });
+        return 0;
+      } };
+    return moduleArg.instantiateWasm({ ...imports, wasi_snapshot_preview1: wasi }, (inst, mod) => { memory = inst.exports.memory; receive(inst, mod); });
+  } });
+};
+let envChecked = 0;
 // the native side of gate 5's byte gate: the library and gsc, each on in.ps -> out.pdf in a directory of its own
 function ps2pdfNative(ps, dir) {
   const out = {};
@@ -368,6 +409,21 @@ for (const file of files) {
       check(same(raster(f, 1), raster(P('wasm.pdf'), p)), `gate 5: page ${p}: pixels differ from page ${p} of the whole document`);
   }
   if (diff) check(diffSeen > 0, `gate 5: NATIVE_DIFF names a difference from native Ghostscript (${diff.reason}), but the bytes no longer differ that way: the exception is out of date`);
+  // gate 5b: the module's environment does not reach the bytes
+  for (const [k, env] of ENVS.entries()) {
+    if (!ENV_CASES[name]) break;
+    const before = envCalls.n;
+    const mp = await MetaPost.create({ bundles: DEFAULT_BUNDLES, logLevel: 'silent', modules: { ghostscriptPdf: withEnv(env) } });
+    try {
+      for (const p of ENV_CASES[name]) {
+        const what = p ? `page ${p}` : 'whole document';
+        const r = await mp.ps2pdf({ ps: read(p ? path.join(pageDir, `p${p}-skeleton.ps`) : P('wasm.ps')) });
+        check(same(r.pdf ? Buffer.from(r.pdf) : null, read(p ? path.join(pageDir, `p${p}-wasm.pdf`) : P('wasm.pdf'))), `gate 5b: ${what}: environment ${k + 1} gives different bytes`);
+        envChecked++;
+      }
+    } finally { mp.dispose(); }
+    check(envCalls.n > before, `gate 5b: environment ${k + 1} never reached the module (no environ_get call)`);
+  }
   const nativeSays = diff ? `byte for byte as native Ghostscript's but for one known difference, in ${diffSeen / 2} of ${pages.pageCount + 1} PDFs (${diff.reason})` : `byte for byte as native Ghostscript's, the whole document and ${pages.pageCount} one-page PDFs`;
 
   if (fails.length) { failed++; console.log(`FAIL ${name}\n  ${fails.join('\n  ')}`); }
@@ -377,5 +433,6 @@ warmMp?.dispose(); apiMp?.dispose();
 
 for (const n of note) console.log(`links: ${n}`);
 console.log('gate 5 (wasm Ghostscript: ps2pdf() on dist/ghostscript-pdf/gs.wasm): ran, with the wasm-vs-native byte gate (the native library and gsc, same arguments and argv[0])');
+console.log(`gate 5b (the module's environment): ${envChecked} PDFs from ${ENVS.length} other environments (LANG, USER, HOME, PATH, PWD, _, thisProgram, a 4 KB variable), the same bytes as gate 5's`);
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

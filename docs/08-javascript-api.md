@@ -621,7 +621,15 @@ order (wasm `/S /URI`, native `/URI /S`) in the whole document's PDF and page
 `<< /Subtype /URI /URI (…) >>`, which follows the names' places in the name
 table, and after that document's run these differ between the two builds (a
 small file with the same link gives the same bytes on both). Everything else in
-those PDFs, and every other PDF of the eight cases, is byte-identical.
+those PDFs, and every other PDF of the eight cases, is byte-identical. The
+module's environment does not reach the bytes either. Emscripten's glue makes it
+from `navigator.language` (`LANG`, so a browser's locale), `thisProgram` (`_`;
+the script's path in Node) and fixed values, and Ghostscript would read
+`GS_OPTIONS` from it. The gate runs the hyperref case (whole document and page
+1) and a PSTricks page in two modules whose environments differ in every
+variable, length and all (`LANG` `C.UTF-8` or `zh_Hant_TW.UTF-8`, a 4 KB variable
+more), through `modules.ghostscriptPdf`, and requires the same bytes. So
+`ps2pdf()` sets no environment of its own.
 
 ## 5. The CLI
 
