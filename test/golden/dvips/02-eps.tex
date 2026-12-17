@@ -1,0 +1,12 @@
+% EPS figures through graphicx's dvips driver: as they are, scaled, rotated,
+% and on a later page.
+\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+A figure: \includegraphics{fig.eps}
+
+Scaled to 2\,cm: \includegraphics[width=2cm]{fig.eps},
+rotated: \includegraphics[angle=30,width=3cm]{fig.eps}.
+\newpage
+Page two: \includegraphics[height=1.5cm,angle=-90]{fig.eps}
+\end{document}

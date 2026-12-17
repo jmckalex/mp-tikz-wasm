@@ -1,0 +1,16 @@
+% What a later page inherits from page one, for the page-by-page mode:
+% a literal header (\special{!...}), a header file (header=), the paper size,
+% and a font page one introduced; page three uses all of them.
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\begin{document}
+\special{papersize=6in,8in}%
+\special{!/mpwBangMark { gsave 0.8 0 0 setrgbcolor newpath 0 0 moveto 40 0 rlineto 0 40 rlineto closepath fill grestore } def}%
+\special{header=mpwhead.pro}%
+Page one introduces {\usefont{T1}{lmss}{m}{n} Latin Modern Sans} and the two headers.
+\newpage
+Page two uses nothing of them.
+\newpage
+Page three: \special{" mpwBangMark}\hspace{2cm}\special{" mpwHeadMark}\hspace{3cm}
+and {\usefont{T1}{lmss}{m}{n} Latin Modern Sans} again.
+\end{document}

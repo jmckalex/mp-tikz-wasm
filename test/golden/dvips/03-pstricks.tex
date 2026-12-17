@@ -1,0 +1,20 @@
+% PSTricks, with pst-node's header, on the first and on a later page.
+\documentclass{article}
+\usepackage{pstricks,pst-node}
+\begin{document}
+\begin{pspicture}(0,0)(5,3)
+  \psframe[linecolor=blue,fillstyle=solid,fillcolor=yellow](0,0)(2,1.5)
+  \pscircle[linewidth=2pt,linecolor=red](3.5,1.5){1}
+  \psline{->}(0,2.5)(5,2.5)
+\end{pspicture}
+\newpage
+Page two has no picture.
+\newpage
+\begin{pspicture}(0,0)(6,3)
+  \rput(1,1){\rnode{A}{\psframebox{Start}}}
+  \rput(5,2){\rnode{B}{\psovalbox{End}}}
+  \ncline{->}{A}{B}
+  \pscurve[linecolor=green](0,0)(2,2.5)(4,0.5)(6,3)
+  \psgrid[subgriddiv=1,griddots=10,gridlabels=0pt](0,0)(6,3)
+\end{pspicture}
+\end{document}

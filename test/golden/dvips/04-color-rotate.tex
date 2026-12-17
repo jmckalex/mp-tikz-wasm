@@ -1,0 +1,16 @@
+% Colour and rotation: xcolor's dvips driver, a colour that runs across a page
+% break, a page colour set on page one, \rotatebox, \scalebox and \reflectbox.
+\documentclass{article}
+\usepackage{xcolor,graphicx}
+\begin{document}
+\pagecolor{yellow!15}
+\textcolor{red}{Red}, \colorbox{blue!20}{a box}, \fcolorbox{green!50!black}{white}{framed},
+\rotatebox{45}{turned}, \scalebox{2}[1]{wide}, \reflectbox{mirror}.
+
+\color{blue!70!black}
+\newcount\n \n=0
+\loop Blue text that runs on and on across the page break, line \the\n.
+  \advance\n by 1 \ifnum\n<90 \repeat
+\color{black}
+Black again, then \rotatebox{-20}{\textcolor{orange}{tilted orange}}.
+\end{document}

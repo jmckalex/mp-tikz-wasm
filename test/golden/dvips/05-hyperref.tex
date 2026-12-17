@@ -1,0 +1,18 @@
+% hyperref's dvips driver: pdfmark links within and between pages, a URL,
+% bookmarks (outlines) and document information.
+\documentclass{article}
+\usepackage{hyperref}
+\hypersetup{pdftitle={dvips golden test},pdfauthor={mp-tikz-wasm},colorlinks=false,pdfborder={0 0 1}}
+\begin{document}
+\section{First}\label{s:first}
+See section~\ref{s:second} on the next page, section~\ref{s:third} after it,
+and \href{https://example.org/}{a web page}.
+\newpage
+\section{Second}\label{s:second}
+Back to section~\ref{s:first}, on to \hyperref[s:third]{the third}.
+\subsection{A subsection}
+Text.
+\newpage
+\section{Third}\label{s:third}
+The end; see page~\pageref{s:first}.
+\end{document}

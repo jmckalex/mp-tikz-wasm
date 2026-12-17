@@ -1,0 +1,19 @@
+% Type 1 fonts: Computer Modern text and math, Latin Modern in T1 (an encoding
+% vector), and Times, one of the 35 standard fonts; across two pages, the
+% second using a font the first introduced.
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+\section{Text and math}
+Latin Modern in T1: \emph{emphasis}, \textbf{bold}, \textsc{Small Caps},
+\texttt{typewriter}, and accents: \'e\`a\^o\"u\c{c} \ss{} \AE{} \O.
+\[ \int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}, \qquad
+   \sum_{k=1}^{n} k = \frac{n(n+1)}{2}. \]
+{\fontfamily{cmr}\fontencoding{OT1}\selectfont Computer Modern in OT1, with math $\alpha+\beta=\gamma$.}
+
+{\fontfamily{ptm}\selectfont Times Roman, \textit{Times Italic}, \textbf{Times Bold}.}
+\newpage
+\section{Fonts from page one}
+\textsc{Small Caps} again, and {\fontfamily{ptm}\selectfont Times} again, with $x^2$.
+\end{document}
