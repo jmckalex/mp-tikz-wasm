@@ -1,0 +1,23 @@
+dvips (dvips.wasm): dvipsk 2025.1, from the pinned TeX Live 2025 source,
+texk/dvipsk (vendor/SOURCES.lock), unmodified.
+
+Tomas Rokicki's files carry the Dvips copyright, as texk/dvipsk/dvips.h states it:
+
+ *   Copyright 1986-2025 Tomas Rokicki.
+ *   This is dvips, a freely redistributable PostScript driver
+ *   for dvi files. You may freely use, modify and/or distribute this
+ *   program or any portion thereof.
+
+The files Karl Berry wrote for it (originally for the Free Software Foundation),
+and writet1.c (Han The Thanh, from pdfTeX), are covered by the GNU General Public
+License, version 2 or (at your option) any later version; kpathsea, linked in, by
+the GNU Lesser General Public License, version 2.1 or later. dvips.wasm as a whole
+is therefore distributed under the GNU General Public License (licenses/GPL-3.0.txt).
+
+Its PostScript headers (tex.pro, texps.pro, special.pro, color.pro, ... in
+dvips/base) and config.ps (dvips/config) ship in the opt-in `ghostscript` bundle,
+from TeX Live 2025's texmf-dist, unmodified.
+
+The source: vendor/texlive-source/texk/dvipsk after scripts/extract-vendor.sh, or
+TeX Live's own source (https://tug.org/texlive/svn/); the build:
+scripts/native-texlive.sh, then scripts/build-dvips-wasm.sh.

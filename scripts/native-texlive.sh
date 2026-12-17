@@ -10,7 +10,8 @@
 # texk/makeindexk (for its generated c-auto.h). scripts/build-texutils-wasm.sh
 # compiles those with emcc; the native bibtex and makeindex binaries, from the
 # same pinned source, are what scripts/smoke-texutils.mjs can be checked
-# against besides TeX Live's own. Both steps leave pdftex alone.
+# against besides TeX Live's own. Last it configures and builds texk/dvipsk
+# the same way, for scripts/build-dvips-wasm.sh. These steps leave pdftex alone.
 #
 # Only `make -C texk/web2c pdftex` is wanted; `--disable-all-pkgs` does not
 # disable the other web2c engines and a full `make` would build (and on macOS
@@ -55,3 +56,6 @@ echo "==> native bibtex: $(texk/web2c/bibtex --version | head -1)"
 echo "==> makeindexk (generates its c-auto.h)"
 native_package texk/makeindexk
 echo "==> native makeindex: $(texk/makeindexk/makeindex < /dev/null 2>&1 | head -1)"
+echo "==> dvipsk (generates its c-auto.h; builds dvips and its .pro headers)"
+native_package texk/dvipsk
+echo "==> native dvips: $(texk/dvipsk/dvips --version 2>&1 | head -1)"
