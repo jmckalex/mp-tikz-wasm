@@ -144,13 +144,20 @@ WASM_COMMON := \
   --js-library $(JSLIB) \
   -Wno-unused-command-line-argument
 
+# The tangled C carries `#line` directives naming build/patched/*.w by absolute
+# path, and assert() puts __FILE__ into the module: without this the module's
+# bytes depended on where the checkout was (1c56b1ed... named
+# /Users/jalex/Source/mp-tikz-wasm/build/patched/mp.w). With it they name
+# build/patched/mp.w, and any checkout builds the same bytes.
+WASM_PREFIX_MAP := -ffile-prefix-map=$(REPO)/=
+
 $(DIST)/mplib.mjs: $(ALL_C) $(GEN_H) $(EXPORTS) $(JSLIB)
 	@mkdir -p $(DIST)
-	$(EMCC) -O3 -flto -w $(CPPFLAGS) $(WASM_COMMON) -o $@ $(ALL_C)
+	$(EMCC) -O3 -flto -w $(WASM_PREFIX_MAP) $(CPPFLAGS) $(WASM_COMMON) -o $@ $(ALL_C)
 
 $(DIST)/mplib-debug.mjs: $(ALL_C) $(GEN_H) $(EXPORTS) $(JSLIB)
 	@mkdir -p $(DIST)
-	$(EMCC) -O0 -g -sASSERTIONS=2 -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=2 -w $(CPPFLAGS) $(WASM_COMMON) -o $@ $(ALL_C)
+	$(EMCC) -O0 -g -sASSERTIONS=2 -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=2 -w $(WASM_PREFIX_MAP) $(CPPFLAGS) $(WASM_COMMON) -o $@ $(ALL_C)
 
 wasm: $(DIST)/mplib.mjs
 wasm-debug: $(DIST)/mplib-debug.mjs

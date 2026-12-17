@@ -467,6 +467,12 @@ such names: it asks kpathsea (`kpse_out_name_ok`), and `openout_any = p`. Since
 - mplib.wasm, built with the main checkout's paths (as 1c56b1ed… was): f8962e0a…
   (1,227,779 B; +383 B of code, the same strings); mplib.mjs unchanged
   (f7aa2275…).
+- Then, a separate commit: the Makefile builds mplib.wasm with
+  `-ffile-prefix-map=$(REPO)/=`, so the `#line` paths that assert() puts into
+  the module are `build/patched/*.w`, not the checkout's absolute path, and any
+  checkout builds the same bytes: 8ee39bdb… (1,227,586 B; mplib.mjs still
+  f7aa2275…). The baseline (this branch's parent, built with the paths mapped
+  to the main checkout's) reproduces the released 1c56b1ed… exactly.
 
 ## What happened in session 3 (2026-09-13)
 
