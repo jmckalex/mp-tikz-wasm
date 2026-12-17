@@ -18,11 +18,14 @@
 //
 // The PDF steps run Ghostscript with ps2pdf's arguments, plus, in the reproducible mode that
 // dvips()'s ps2pdf() uses, -dOmitInfoDate -dOmitID -dOmitXMP and every font embedded
-// (src/ts/ps2pdf.ts), argv[0] 'gs' on every side. NATIVE GHOSTSCRIPT STAND-IN: the pinned
-// gs.wasm is the lean variant, without pdfwrite, so the native library of the same pinned tree
-// (vendor/ghostscript/native/libgs.10.08.dylib, -ffp-contract=off like the wasm one) runs
-// instead, through its C API (scripts/gs-native.py), a fresh instance per conversion. The wasm
-// Ghostscript step (gate 5) waits for a pinned build with pdfwrite, and says so.
+// (src/ts/ps2pdf.ts), argv[0] 'gs' on every side. Two Ghostscripts of ours, both pinned in
+// vendor/GHOSTSCRIPT.lock (section ghostscript-pdf, the port's commit 5f235aa):
+//   - wasm:   ps2pdf() on dist/ghostscript-pdf/gs.wasm (the lean-pdf build, with pdfwrite);
+//   - native: the native library built from the same commit with the same devices and no fused
+//             multiply-adds (vendor/ghostscript-pdf/native/libgs.10.08.dylib), through its C API
+//             (scripts/gs-native.py), a fresh instance per conversion, and its driver gsc.
+// Native Ghostscript is the oracle of gates 2-4, which check dvips's PostScript as PDF against
+// TeX Live's side; gate 5 checks the wasm Ghostscript against it, byte for byte.
 //
 // Gate 2 (oracle): wasm dvips + Ghostscript 10.08.0 against TeX Live dvips + Homebrew's
 //         Ghostscript 10.07.0, both with ps2pdf's arguments alone (Homebrew's ps2pdf script) and
@@ -40,11 +43,14 @@
 //         becomes a one-page PDF (fresh Ghostscript, gate 3's arguments): one page, equal bytes
 //         on a second run, every font embedded, the same text as that page of the whole
 //         document's PDF, and every pixel equal to it. Links between pages are reported, not gated.
-// Gate 5 (wasm Ghostscript): ps2pdf() (dist/index.js) on the pinned gs.wasm, for the whole
-//         document and each page: the same bytes on a rerun and from a fresh instance as from a
-//         warm one; one page per page; pixels equal to the stand-in's; every font embedded;
-//         pdftotext equal to TeX Live's side. Skipped, with the reason, while the pinned module
-//         has no pdfwrite.
+// Gate 5 (wasm Ghostscript): ps2pdf() (dist/index.js) on the pinned lean-pdf gs.wasm, for the
+//         whole document (wasm dvips's PostScript) and each page (gate 4's one-page PostScript):
+//         the same bytes on a rerun and from a fresh instance (a new MetaPost, so a new
+//         Ghostscript module; for every page) as from a warm one; byte for byte the native
+//         library's PDF, and gsc's, with the same arguments and argv[0] ('gs'; in.ps to out.pdf
+//         on both sides); one page per page; no dates, /ID or XMP; every font embedded; every
+//         page's pixels and pdftotext equal to TeX Live's side (TeX Live dvips + Homebrew's
+//         Ghostscript, the reproducible mode).
 //
 //   node scripts/golden-dvips.mjs [case-name-substring...]
 import fs from 'node:fs';
@@ -54,16 +60,19 @@ import { execFileSync, spawnSync } from 'node:child_process';
 const REPO = path.resolve(new URL('..', import.meta.url).pathname);
 const CASES = path.join(REPO, 'test/golden/dvips');
 const OUT = path.join(REPO, 'test/golden/_out/dvips');
-const LIBGS = path.join(REPO, 'vendor/ghostscript/native/libgs.10.08.dylib');
+// the lean-pdf build's native library and driver (vendor/GHOSTSCRIPT.lock, section ghostscript-pdf)
+const LIBGS = path.join(REPO, 'vendor/ghostscript-pdf/native/libgs.10.08.dylib');
+const GSC = path.join(REPO, 'vendor/ghostscript-pdf/native/gsc');
+const GS_WASM = path.join(REPO, 'dist/ghostscript-pdf/gs.wasm');
 const only = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const EPOCH = '1735689600';                         // 2025-01-01T00:00:00Z, as latex()'s date: 'fixed'
-const STAND_IN = 'native Ghostscript stand-in; the wasm Ghostscript step waits for a pinned build with pdfwrite';
+const NATIVE = 'native Ghostscript 10.08.0, the lean-pdf build (vendor/ghostscript-pdf/native), the oracle of gates 2-4 and 5';
 
 const TLROOT = path.resolve(execFileSync('kpsewhich', ['-var-value', 'SELFAUTOPARENT'], { encoding: 'utf8' }).trim());
 const TLBIN = path.join(TLROOT, 'bin', fs.readdirSync(path.join(TLROOT, 'bin'))[0]);
 const TLDVIPS = path.join(TLBIN, 'dvips');
-for (const f of [TLDVIPS, LIBGS, path.join(REPO, 'dist/dvips.mjs'), path.join(REPO, 'dist/dvi-pages.js'), path.join(REPO, 'dist/ps2pdf.js')])
-  if (!fs.existsSync(f)) { console.error(`error: ${f} is missing (scripts/build-dvips-wasm.sh, npm run build:ts, scripts/vendor-ghostscript.sh)`); process.exit(2); }
+for (const f of [TLDVIPS, LIBGS, GSC, GS_WASM, path.join(REPO, 'dist/dvips.mjs'), path.join(REPO, 'dist/dvi-pages.js'), path.join(REPO, 'dist/ps2pdf.js')])
+  if (!fs.existsSync(f)) { console.error(`error: ${f} is missing (scripts/build-dvips-wasm.sh, npm run build:ts, scripts/build-ghostscript.sh)`); process.exit(2); }
 const { DviPages } = await import(path.join(REPO, 'dist/dvi-pages.js'));
 
 // ps2pdf's arguments, and the ones ps2pdf() adds for reproducible PDFs with every font embedded:
@@ -97,8 +106,17 @@ async function wasmDvips(dir, args) {
   return { code, out: out.join('\n') };
 }
 
-// ---- Ghostscript (stand-in), poppler ----------------------------------------------------
+// ---- native Ghostscript, poppler -----------------------------------------------------------
 const gsNative = (args, cwd) => run('python3', ['-I', path.join(REPO, 'scripts/gs-native.py'), LIBGS, ...args], cwd, { PATH: '/usr/bin:/bin', HOME: path.join(cwd, 'home') });
+// gsc, the library's own command-line driver, run as `gs` (argv[0]); it finds the library by its
+// install name, libgs.10.dylib, which a directory of the test output links to the pinned file
+const GSC_LIB = path.join(OUT, 'gsc-lib');
+fs.rmSync(GSC_LIB, { recursive: true, force: true }); fs.mkdirSync(GSC_LIB, { recursive: true });
+fs.symlinkSync(LIBGS, path.join(GSC_LIB, 'libgs.10.dylib'));
+function gsc(args, cwd) {
+  const r = spawnSync(GSC, args, { cwd, argv0: 'gs', env: { PATH: '/usr/bin:/bin', HOME: path.join(cwd, 'home'), DYLD_LIBRARY_PATH: GSC_LIB }, encoding: 'latin1' });
+  return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
+}
 function pdfPages(pdf) { const r = run('pdfinfo', [pdf], path.dirname(pdf)); const m = /^Pages:\s+(\d+)/m.exec(r.out); return m ? Number(m[1]) : -1; }
 function raster(pdf, page) {   // one page as raw PPM bytes, 100 dpi
   const r = spawnSync('pdftoppm', ['-r', '100', '-f', String(page), '-l', String(page), '-singlefile', pdf], { maxBuffer: 1 << 28 });
@@ -133,20 +151,44 @@ function links(pdf) {         // links and outline entries, by their named desti
 }
 const linkText = (l) => `${l.links} link${l.links === 1 ? '' : 's'} (${l.uri} URI, ${l.named} to a named destination, ${l.dangling} of them not in this PDF), ${l.outline} outline entr${l.outline === 1 ? 'y' : 'ies'} (${l.outlineDangling} not in this PDF)`;
 
-// ---- the wasm Ghostscript: ps2pdf() on the pinned dist/ghostscript/gs.wasm -------------------
-const GS_OPTIONS = { ghostscript: true };
-const wasm = { warm: null, fresh: null, skip: null };
-async function wasmGs() {
-  if (wasm.warm || wasm.skip) return !!wasm.warm;
-  const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
-  wasm.create = () => MetaPost.create({ bundles: DEFAULT_BUNDLES, logLevel: 'silent', ...GS_OPTIONS });
-  const mp = await wasm.create();
-  const probe = await mp.ps2pdf({ ps: '%!PS\nshowpage\n' });
-  if (!probe.pdf) { wasm.skip = probe.diagnostics.map((d) => d.message).join('; ') || 'ps2pdf() wrote no PDF'; mp.dispose(); return false; }
-  wasm.warm = mp;
-  return true;
+// ---- the wasm Ghostscript: ps2pdf() on the pinned dist/ghostscript-pdf/gs.wasm -------------
+// ps2pdf() loads it from dist/ghostscript-pdf/ on its first call, whatever the bundles say.
+// `warm` serves every conversion of the run (one Ghostscript module, an interpreter instance per
+// call); a fresh one is a new MetaPost, so a new Ghostscript module, made for one conversion.
+const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
+const newMp = () => MetaPost.create({ bundles: DEFAULT_BUNDLES, logLevel: 'silent' });
+let warmMp = null;
+async function ps2pdfWasm(ps, fresh = false) {
+  const mp = fresh ? await newMp() : (warmMp ??= await newMp());
+  try {
+    const r = await mp.ps2pdf({ ps });
+    return r.pdf ? Buffer.from(r.pdf) : { error: r.diagnostics.map((d) => d.message).join('; ') || `status ${r.status}` };
+  } finally { if (fresh) mp.dispose(); }
 }
-async function wasmFresh() { wasm.fresh?.dispose(); return (wasm.fresh = await wasm.create()); }
+// Known wasm-vs-native byte differences, by case: each is named in the output, undone in both PDFs
+// (the same length, so nothing else moves) before they are compared, and the case fails if it no
+// longer occurs. 05-hyperref: pdfwrite writes the URI link's action dictionary with its two keys
+// in the other order. It copies them in the order PostScript's forall gives for hyperref's
+// << /Subtype /URI /URI (...) >>, which follows the names' places in the name table, and after
+// this document's run those differ between the wasm and the native build (a small file with the
+// same link gives the same bytes on both; the order also changes with the arguments, on each side).
+const NATIVE_DIFF = {
+  '05-hyperref': {
+    reason: "the URI link's action dictionary has its keys in the other order (wasm /S /URI, native /URI /S): pdfwrite takes them in forall's order, which follows the names' places in the name table, and they differ after this document's run",
+    undo: (pdf) => Buffer.from(pdf.toString('latin1').replace(/\/A<<\/URI(\((?:[^()\\]|\\.)*\))\n\/S\/URI>>/g, '/A<</S/URI\n/URI$1>>'), 'latin1'),
+  },
+};
+// the native side of gate 5's byte gate: the library and gsc, each on in.ps -> out.pdf in a directory of its own
+function ps2pdfNative(ps, dir) {
+  const out = {};
+  for (const [tag, fn] of [['libgs', gsNative], ['gsc', gsc]]) {
+    const d = path.join(dir, tag); fs.mkdirSync(path.join(d, 'home'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'in.ps'), ps);
+    const r = fn(ps2pdfArgs('in.ps', 'out.pdf'), d);
+    out[tag] = r.code === 0 ? read(path.join(d, 'out.pdf')) : null;
+  }
+  return out;
+}
 
 // ---- dvips() through the bundles (gate 1b) ------------------------------------------------
 // Case 01's Times comes from TeX Live's psfonts.map, which updmap writes with spaces inside the
@@ -165,9 +207,7 @@ const API_SKIP = {
 };
 let apiMp = null;
 async function api() {
-  if (apiMp) return apiMp;
-  const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
-  return (apiMp = await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'ghostscript'], logLevel: 'silent' }));
+  return (apiMp ??= await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'ghostscript'], logLevel: 'silent' }));
 }
 const withoutCommandLine = (b) => Buffer.from(b).toString('latin1').replace(/^%DVIPSCommandLine:.*\n(?:%\+.*\n)*/m, '');
 
@@ -176,7 +216,7 @@ const files = fs.readdirSync(CASES).filter((f) => f.endsWith('.tex') && (!only.l
 const assets = fs.readdirSync(CASES).filter((f) => !f.endsWith('.tex'));
 let failed = 0, passed = 0;
 const note = [];
-console.log(`PDF steps: ${STAND_IN}`);
+console.log(`PDF steps: ${NATIVE}; wasm: ps2pdf() on dist/ghostscript-pdf/gs.wasm`);
 for (const file of files) {
   const name = path.basename(file, '.tex');
   const dir = path.join(OUT, name);
@@ -216,7 +256,7 @@ for (const file of files) {
     apiSays = ws ? `equal ignoring whitespace (${ws})` : 'equal but for %DVIPSCommandLine';
   }
 
-  // gate 2: wasm dvips + Ghostscript 10.08.0 (stand-in) against TeX Live dvips + Homebrew's Ghostscript 10.07.0
+  // gate 2: wasm dvips + native Ghostscript 10.08.0 against TeX Live dvips + Homebrew's Ghostscript 10.07.0
   const P = (f) => path.join(dir, f);
   run('ps2pdf', ['tl.ps', 'tl.pdf'], dir, tlEnv(dir));                       // ps2pdf's arguments alone
   run('gs', reproArgs('tl.ps', 'tl-repro.pdf'), dir, tlEnv(dir));          // the reproducible mode, argv[0] 'gs'
@@ -290,47 +330,52 @@ for (const file of files) {
   }
   if (linkNote) note.push(`${name}: the whole document: ${linkText(links(whole))}${linkNote}`);
 
-  // gate 5: the wasm Ghostscript, through ps2pdf()
-  if (await wasmGs()) {
-    const conv = async (mp, file) => (await mp.ps2pdf({ ps: fs.readFileSync(file) })).pdf;
-    const warm = await conv(wasm.warm, P('wasm.ps')), again = await conv(wasm.warm, P('wasm.ps'));
-    const fresh = await conv(await wasmFresh(), P('wasm.ps'));
-    check(!!warm && same(Buffer.from(warm), Buffer.from(again)), 'gate 5: whole document: a rerun gives different bytes');
-    check(!!warm && same(Buffer.from(warm), Buffer.from(fresh ?? [])), 'gate 5: whole document: a fresh instance gives different bytes from a warm one');
-    if (warm) {
-      fs.writeFileSync(P('wasm.pdf'), warm);
-      check(pdfPages(P('wasm.pdf')) === n, `gate 5: ${pdfPages(P('wasm.pdf'))} pages, not ${n}`);
-      for (let p = 1; p <= n; p++) check(same(raster(P('wasm.pdf'), p), raster(whole, p)), `gate 5: page ${p} pixels differ from the stand-in's`);
-      check(!embedded(P('wasm.pdf'), 'gate 5'), embedded(P('wasm.pdf'), 'gate 5'));
-      check(text(P('wasm.pdf')) === text(P('tl-repro.pdf')), "gate 5: pdftotext differs from TeX Live's side");
-      check(!metadata(P('wasm.pdf')).dates.length && !metadata(P('wasm.pdf')).id && !metadata(P('wasm.pdf')).xmp, `gate 5: ${metaText(metadata(P('wasm.pdf')))}`);
+  // gate 5: the wasm Ghostscript, through ps2pdf(), against native Ghostscript and TeX Live's side
+  const n5 = path.join(dir, 'native5');
+  const diff = NATIVE_DIFF[name];
+  let diffSeen = 0;
+  const sameAsNative = (wasmPdf, nativePdf) => {
+    if (same(wasmPdf, nativePdf) || !diff || !nativePdf) return same(wasmPdf, nativePdf);
+    const ok = same(diff.undo(wasmPdf), diff.undo(nativePdf));
+    if (ok) diffSeen++;
+    return ok;
+  };
+  const gate5 = async (what, ps, file, tlPage) => {   // tlPage: the page of tl-repro.pdf it shows; 0 for the whole document
+    const warm = await ps2pdfWasm(ps), again = await ps2pdfWasm(ps), fresh = await ps2pdfWasm(ps, true);
+    if (!Buffer.isBuffer(warm)) { check(false, `gate 5: ${what}: ps2pdf() wrote no PDF: ${warm.error}`); return null; }
+    check(same(warm, again), `gate 5: ${what}: a rerun gives different bytes`);
+    check(same(warm, fresh), `gate 5: ${what}: a fresh instance gives different bytes from a warm one${Buffer.isBuffer(fresh) ? '' : ` (${fresh.error})`}`);
+    fs.writeFileSync(file, warm);
+    const native = ps2pdfNative(ps, path.join(n5, path.basename(file, '.pdf')));
+    check(sameAsNative(warm, native.libgs), `gate 5: ${what}: the wasm PDF differs from the native library's (same arguments and argv[0])${native.libgs ? '' : ': native Ghostscript failed'}`);
+    check(sameAsNative(warm, native.gsc), `gate 5: ${what}: the wasm PDF differs from gsc's (same arguments and argv[0])${native.gsc ? '' : ': gsc failed'}`);
+    const pagesHere = tlPage ? [[1, tlPage]] : Array.from({ length: n }, (_, i) => [i + 1, i + 1]);
+    check(pdfPages(file) === pagesHere.length, `gate 5: ${what}: ${pdfPages(file)} pages, not ${pagesHere.length}`);
+    for (const [ours, theirs] of pagesHere) {
+      check(same(raster(file, ours), raster(P('tl-repro.pdf'), theirs)), `gate 5: ${what}: page ${ours} pixels differ from TeX Live's side (page ${theirs})`);
+      check(text(file, ours) === text(P('tl-repro.pdf'), theirs), `gate 5: ${what}: page ${ours} pdftotext differs from TeX Live's side (page ${theirs})`);
     }
-    for (let p = 1; p <= pages.pageCount; p++) {
-      const ps = path.join(pageDir, `p${p}-skeleton.ps`);
-      const a = await conv(wasm.warm, ps), b = await conv(wasm.warm, ps);
-      check(!!a && same(Buffer.from(a), Buffer.from(b ?? [])), `gate 5: page ${p}: a rerun gives different bytes`);
-      if (p === 1) check(!!a && same(Buffer.from(a), Buffer.from((await conv(await wasmFresh(), ps)) ?? [])), 'gate 5: page 1: a fresh instance gives different bytes from a warm one');
-      if (!a) continue;
-      const f = path.join(pageDir, `p${p}-wasm.pdf`); fs.writeFileSync(f, a);
-      check(pdfPages(f) === 1, `gate 5: page ${p}: the PDF has ${pdfPages(f)} pages`);
+    const m = metadata(file);
+    check(!m.dates.length && !m.id && !m.xmp, `gate 5: ${what}: ${metaText(m)}`);
+    check(!embedded(file, `gate 5: ${what}`), embedded(file, `gate 5: ${what}`));
+    return warm;
+  };
+  const wasmWhole = await gate5('whole document', read(P('wasm.ps')), P('wasm.pdf'), 0);
+  check(!wasmWhole || text(P('wasm.pdf')) === text(P('tl-repro.pdf')), "gate 5: whole document: pdftotext differs from TeX Live's side");
+  for (let p = 1; p <= pages.pageCount; p++) {
+    const f = path.join(pageDir, `p${p}-wasm.pdf`);
+    if (await gate5(`page ${p}`, read(path.join(pageDir, `p${p}-skeleton.ps`)), f, p) && wasmWhole)
       check(same(raster(f, 1), raster(P('wasm.pdf'), p)), `gate 5: page ${p}: pixels differ from page ${p} of the whole document`);
-      check(same(raster(f, 1), raster(path.join(pageDir, `p${p}.pdf`), 1)), `gate 5: page ${p}: pixels differ from the stand-in's`);
-      check(!embedded(f, `gate 5: page ${p}`), embedded(f, `gate 5: page ${p}`));
-    }
-    // WASM-VS-NATIVE BYTE GATE (not yet): the wasm PDF equal, byte for byte, to the native
-    // library's. It waits for the lean-pdf pin (a second section of vendor/GHOSTSCRIPT.lock)
-    // and the native library built from the same source and configuration: as Ghostscript is
-    // committed, a 64-bit native build and wasm32 differ in the subset prefixes (a ulong hash,
-    // gdevpdtb.c pdf_add_subset_prefix), and the CFF glyph order depends on the devices a build has.
   }
+  if (diff) check(diffSeen > 0, `gate 5: NATIVE_DIFF names a difference from native Ghostscript (${diff.reason}), but the bytes no longer differ that way: the exception is out of date`);
+  const nativeSays = diff ? `byte for byte as native Ghostscript's but for one known difference, in ${diffSeen / 2} of ${pages.pageCount + 1} PDFs (${diff.reason})` : `byte for byte as native Ghostscript's, the whole document and ${pages.pageCount} one-page PDFs`;
 
   if (fails.length) { failed++; console.log(`FAIL ${name}\n  ${fails.join('\n  ')}`); }
-  else { passed++; console.log(`ok   ${name} (${n} page${n === 1 ? '' : 's'}; PostScript ${read(P('wasm.ps')).length} bytes; reproducible PDF: ${metaText(meta)})\n     dvips() through the bundles: ${apiSays}`); }
+  else { passed++; console.log(`ok   ${name} (${n} page${n === 1 ? '' : 's'}; PostScript ${read(P('wasm.ps')).length} bytes; reproducible PDF: ${metaText(meta)})\n     dvips() through the bundles: ${apiSays}\n     ps2pdf() (wasm Ghostscript): ${nativeSays}`); }
 }
-wasm.warm?.dispose(); wasm.fresh?.dispose(); apiMp?.dispose();
+warmMp?.dispose(); apiMp?.dispose();
 
 for (const n of note) console.log(`links: ${n}`);
-if (wasm.skip) console.log(`gate 5 (wasm Ghostscript, gs.wasm -> PDF): skipped: ${wasm.skip}; the PDF gates above ran on the ${STAND_IN}`);
-else console.log('gate 5 (wasm Ghostscript, gs.wasm -> PDF): ran; wasm-vs-native bytes: not gated, waits for the lean-pdf pin and its native library');
+console.log('gate 5 (wasm Ghostscript: ps2pdf() on dist/ghostscript-pdf/gs.wasm): ran, with the wasm-vs-native byte gate (the native library and gsc, same arguments and argv[0])');
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

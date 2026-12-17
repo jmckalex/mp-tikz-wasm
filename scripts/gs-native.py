@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-# gs-native.py LIBGS ARG... — run the native Ghostscript library pinned in
-# vendor/GHOSTSCRIPT.lock (vendor/ghostscript/native/libgs.10.08.dylib: the
-# Ghostscript port's tree, built with -ffp-contract=off so its arithmetic is
-# gs.wasm's) through its C API, the way a `gs ARG...` command line would:
-# one fresh instance per call. The golden tests' stand-in for the wasm
-# Ghostscript wherever the pinned gs.wasm lacks a device (its lean variant has
-# no pdfwrite). Exit status: 0, or 1 with Ghostscript's error code on stderr.
+# gs-native.py LIBGS ARG... — run a native Ghostscript library pinned in
+# vendor/GHOSTSCRIPT.lock through its C API, the way a `gs ARG...` command line
+# would (argv[0] 'gs'): one fresh instance per call. scripts/golden-dvips.mjs
+# runs the lean-pdf build's (vendor/ghostscript-pdf/native/libgs.10.08.dylib:
+# the Ghostscript port's tree with gs.wasm's devices, built with
+# -ffp-contract=off so its arithmetic is gs.wasm's), its PDF oracle, which
+# writes the same bytes as the wasm module for the same arguments.
+# Exit status: 0, or 1 with Ghostscript's error code on stderr.
 import ctypes, sys
 
 def main():
