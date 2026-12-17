@@ -611,7 +611,8 @@ and walks it at dump time, and Lua 5.3 seeds its string hash from the clock,
 so the walk order varies. Same words, same behaviour, different bytes; the
 goldens pass with any dump. The consequence is only that the `luatex`
 bundle's bytes, and so a release archive's digest, cannot be reproduced from
-source (HANDOVER loose end 15).
+source (HANDOVER loose end 15). Since `luahbtex-2`, `luatex.wasm` fixes the
+seed (§18), and both dumps are reproducible.
 
 ## 15. OpenType fonts under LuaTeX (session 9)
 
@@ -1189,9 +1190,18 @@ It writes `build/luahbtex` in `build/luatex`'s layout and
   - The order a Lua table is walked in is unspecified, so any seed is one
     TeX Live could have drawn. The gate's PDFs are byte-equal to the native
     build's, which keeps the clock seed.
-  - `luatex.wasm` keeps the clock seed, so plain `luatex.fmt`, which it dumps,
-    is still not reproducible. The gate checks that this exception still
-    occurs.
+  - Since `luahbtex-2`, `luatex.wasm` has the same define
+    (`scripts/build-luatex-wasm.sh`). `dviluatex.fmt`, `dvilualatex.fmt` and
+    plain `luatex.fmt` dump reproducibly. The gate checks all three, and
+    `--mutant=luatex-seed` fails without the define. Only `lstate.o`
+    changed. Every suite's outputs, and every page, PDF and DVI of an A/B
+    run over 42 documents, stayed byte-identical. One log statistic,
+    ` 31 fonts using N bytes` (unicode-math on `'lualatex'`), changed: it
+    followed Lua's `pairs()` order and so the clock, and had never been
+    reproducible. The format bytes
+    follow the wasm's layout, as the seed mixes in addresses: a `luatex.wasm`
+    built elsewhere (it embeds its checkout path) dumps its own, equally
+    reproducible, bytes.
 - **`HAVE_LIBFONTCONFIG`.** The native configure finds Homebrew's fontconfig
   and defines `HAVE_LIBFONTCONFIG` in `w2c/c-auto.h`. Only XeTeX's sources
   read it. It is written back as undefined, so the header is byte for byte

@@ -113,7 +113,7 @@ add() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$OUT/compile-list.tsv"; }
 # seed is fixed and the dump is reproducible. The order a Lua table is walked in is unspecified,
 # so any seed is one TeX Live could have drawn; the PDF gate (golden-luahbtex.mjs) shows the
 # output bytes equal the native build's, which keeps its clock seed, and its format check fails
-# without this define (--mutant=seed). luahbtex.wasm only: luatex.wasm is left as it is.
+# without this define (--mutant=seed). luatex.wasm has the same define (build-luatex-wasm.sh).
 # (LUAHBTEX_SEED=none drops it, for that mutant.)
 SEED="${LUAHBTEX_SEED:--Dluai_makeseed()=0U}"; [ "$SEED" = none ] && SEED=""
 for f in "$TL"/libs/lua53/lua53-src/src/*.c; do

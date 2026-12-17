@@ -413,7 +413,8 @@ done: CI, a release.
 
 Asked for by the owner through TeXforge: TeX Live's `luahbtex`, the engine of
 its `lualatex` (LuaTeX 1.21.0 with HarfBuzz 10.2.0, Graphite2 1.3.14 and
-luaharfbuzz), beside `luatex.wasm`, which is unchanged. Built in the worktree
+luaharfbuzz), beside `luatex.wasm` (which, on `luahbtex-2`, gets the same
+fixed Lua seed: loose end 15). Built in the worktree
 `~/Source/mp-tikz-wasm-luahbtex`, branched from `dvips` 1253321. Route B:
 
 - `scripts/native-luahbtex.sh` builds it natively in a fresh
@@ -423,17 +424,19 @@ luaharfbuzz), beside `luatex.wasm`, which is unchanged. Built in the worktree
   layout, and `dist/luahbtex.{mjs,wasm}` (5,266,022 bytes, sha256
   8cd44c63db5c836e752542be1a4100ac892483b7bc9c434c852391ca944cb8ed).
 - The build is reproducible: two clean builds, and a build from a second
-  directory, give the same bytes. It differs from luatex.wasm's in two ways
-  (docs/14 §18): `-ffile-prefix-map`, so no checkout path is embedded, and a
-  fixed Lua hash seed, so `lualatex.fmt` dumps reproducibly (loose end 15).
+  directory, give the same bytes. It differs from luatex.wasm's in one way
+  (docs/14 §18): `-ffile-prefix-map`, so no checkout path is embedded. Both
+  fix the Lua hash seed (luatex.wasm since `luahbtex-2`), so their formats
+  dump reproducibly (loose end 15).
 
 **Formats.** `make-formats.mjs` dumps them as `fmtutil.cnf` does, into TeX
 Live's per-engine directories:
 
 - `web2c/luahbtex/lualatex.fmt`, with luahbtex (6,526,411 bytes, sha256
   704e167e15b47dc491ddbc47ef0daeab59bec20a998e88b88df88f1429f4b6b6);
-- plain `web2c/luatex/luatex.fmt`, with luatex.wasm, for TeXforge. It is not
-  byte-reproducible (loose end 15).
+- plain `web2c/luatex/luatex.fmt`, with luatex.wasm, for TeXforge. Since
+  `luahbtex-2` it is byte-reproducible, like `dviluatex.fmt` and
+  `dvilualatex.fmt` (loose end 15).
 
 Neither is found by name, and `ls-R` is unchanged.
 
@@ -1743,7 +1746,8 @@ and sync the website (`make sync-eschatolog`, dry run first) after a release.
     Clew worked around it by running its ```` ```tex ```` fence on `plain`
     (e-TeX) and flipped back to `luatex` once it pinned 0.2.1 (confirmed in
     session 10).
-15. **LuaTeX format dumps are not reproducible** (session 8). Two
+15. ~~**LuaTeX format dumps are not reproducible**~~ — **fixed on
+    `luahbtex-2`, 2026-12-17** (see the end of this item) (session 8). Two
     consecutive `npm run build:formats` runs give different
     `dviluatex.fmt` / `dvilualatex.fmt` bytes (the other four formats are
     byte-identical run to run): decompressed, the only difference is the
@@ -1763,11 +1767,31 @@ and sync the website (`make sync-eschatolog`, dry run first) after a release.
     fixed, and two `lualatex.fmt` dumps are byte-identical.
     `golden-luahbtex.mjs` checks this; its `--mutant=seed` fails without the
     define, and its PDFs equal the native build's, which keeps the clock
-    seed. `luatex.wasm` is unchanged, so `dviluatex.fmt`, `dvilualatex.fmt`
-    and plain `luatex.fmt` (`web2c/luatex/`, which luatex.wasm dumps) are
-    still not reproducible. The same define for `luatex.wasm` is the owner's
-    decision: Clew-boss is to raise it at release time, since it changes
-    `luatex.wasm` and the `luatex` bundle's formats.
+    seed.
+    **2026-12-17, `luahbtex-2` branch (the owner's yes): closed.**
+    `luatex.wasm` has the same define (`scripts/build-luatex-wasm.sh`), so
+    `dviluatex.fmt`, `dvilualatex.fmt` and plain `luatex.fmt` dump
+    reproducibly too. The gate checks all three against `build/texmf`, and
+    `--mutant=luatex-seed` fails without the define. Of the objects only
+    `lstate.o` changes (`luatex.wasm` is 15 bytes shorter: no `time()`
+    call). Every suite's outputs stayed byte-identical. So did every page,
+    PDF and DVI of an A/B run against the shipped `luatex.wasm` and formats:
+    42 documents (the LuaTeX golden-tikz cases, the gate's on `'lualatex'`,
+    the pdf, xetex and dvips corpora, plain LuaTeX), in SVG, PDF and DVI, on
+    the tree and on the bundles, 252 pairs. One log line changed: the
+    memory statistic ` 31 fonts using N bytes` of xetex/04-unicode-math on
+    `'lualatex'`. The shipped wasm never reproduced it (7200539, 7200579,
+    7200579 in three runs a second apart). LuaTeX reads a font's characters
+    in Lua `pairs()` order, which followed the clock; the seeded wasm gives
+    7200659 every time. Clew-boss accepted it as output that was wrong (not
+    reproducible) before. The
+    `luatex` bundle's two formats, its manifest and its `index.json` byte
+    count change, as intended. The format bytes still follow the wasm's
+    layout: the seed mixes in addresses, and `luatex.wasm` embeds its
+    checkout path (no `-ffile-prefix-map`, unlike `luahbtex.wasm`). So a
+    `luatex.wasm` built in another directory dumps other bytes, equally
+    reproducible. A rebuild over an existing `build/luatex` must delete
+    `obj/lua53-lstate.o`: a changed flag does not recompile an object.
 16. ~~**`npm run build:bundles` deletes `dist/bundles/hot.json`**~~ — **fixed
     after the 0.3.0 release**: build-bundles keeps the file (dropping entries no
     bundle carries any more), and CI now generates the hot lists, so its

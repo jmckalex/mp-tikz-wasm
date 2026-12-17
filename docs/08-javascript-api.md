@@ -686,9 +686,12 @@ format it dumps itself. Its pages and text equal TeX Live's own `lualatex`
 features, Arabic (Amiri), and Devanagari (Shobhika) in both modes, which must
 come out differently. Fonts are copied from TeX Live at run time; a missing
 one is reported as SKIPPED. Also checked: `lualatex.fmt` is dumped as
-`fmtutil.cnf` says, and two dumps are byte-identical. Its mutants must fail:
+`fmtutil.cnf` says, and two dumps of it are byte-identical, as are two dumps
+of each of `luatex.wasm`'s formats (`dviluatex`, `dvilualatex`, plain
+`luatex`). Its mutants must fail:
 `--mutant=nohb` (luatex.wasm in its place), `--mutant=fmt-luatex` (a format
-dumped by luatex.wasm) and `--mutant=seed` (see docs/14 §18).
+dumped by luatex.wasm), `--mutant=seed` and `--mutant=luatex-seed` (each
+wasm without its fixed Lua seed: docs/14 §18).
 
 **Sizes, speed and memory**, against `luatex.wasm` (Node 2026-12-17, Apple
 silicon; each a fresh process; load average about 14 while another build ran):

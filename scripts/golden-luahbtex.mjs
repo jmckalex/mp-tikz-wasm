@@ -20,15 +20,16 @@
 // Also checked: TeX Live's fmtutil.cnf builds lualatex with luahbtex from lualatex.ini, and
 // make-formats.mjs does the same; two dumps of lualatex.fmt by luahbtex.wasm, a clock second
 // apart, are byte-identical, and identical to build/texmf's (build-luahbtex-wasm.sh fixes Lua's
-// hash seed, which LuaTeX otherwise takes from the clock: HANDOVER loose end 15). Named
-// exception, checked still to occur: two dumps of plain luatex.fmt by luatex.wasm, which keeps
-// the clock seed, differ.
+// hash seed, which LuaTeX otherwise takes from the clock: HANDOVER loose end 15). The same for
+// luatex.wasm's three formats, dviluatex, dvilualatex and plain luatex (build-luatex-wasm.sh
+// has the same define).
 //
 //   node scripts/golden-luahbtex.mjs [case-name-substring...]
 //   --mutant=nohb     run the wasm side on 'lualatex' (luatex.wasm, no HarfBuzz): must fail
 //   --mutant=fmt-luatex  load a lualatex.fmt dumped by luatex.wasm: must fail
 //   --mutant=seed     a luahbtex.wasm built without the fixed seed (relinked in _out): the format
 //                     check must fail
+//   --mutant=luatex-seed  the same for luatex.wasm: its formats' check must fail
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -114,7 +115,7 @@ if (HAVE_NATIVE) {
   }
 }
 
-// ---- the format dump: reproducible on luahbtex.wasm; on luatex.wasm, the named exception --------
+// ---- the format dumps: reproducible on luahbtex.wasm and on luatex.wasm --------------------------
 async function dumpFmt(modPath, mod, job, ini) {
   const work = path.join(OUT, `dump-${mod}-${job}-${Math.random().toString(36).slice(2)}`);
   fs.mkdirSync(work, { recursive: true });
@@ -146,11 +147,27 @@ const nextSecond = () => new Promise((r) => setTimeout(r, 1100));   // time(NULL
     : mutant !== 'seed' && !a.equals(shipped) ? `the dumps differ from build/texmf's (${a.length} and ${shipped.length} bytes)` : null;
   if (bad) failed++;
   console.log(`lualatex.fmt reproducible   ${bad ? `FAIL: ${bad}` : `ok (two dumps a second apart, and build/texmf's: ${a.length} bytes, identical)`}`);
-  const c = await dumpFmt(path.join(REPO, 'dist/luatex.mjs'), 'luatex', 'luatex', 'luatex.ini');
-  await nextSecond();
-  const d = await dumpFmt(path.join(REPO, 'dist/luatex.mjs'), 'luatex', 'luatex', 'luatex.ini');
-  console.log(`luatex.fmt (luatex.wasm)    exception, HANDOVER loose end 15: ${!c || !d ? 'FAIL: no format dumped' : c.equals(d) ? 'two dumps identical this time (a chance of the clock seed; the exception did not show)' : 'two dumps differ, as expected (luatex.wasm keeps the clock seed)'}`);
-  if (!c || !d) failed++;
+}
+{
+  let mod = path.join(REPO, 'dist/luatex.mjs');
+  if (mutant === 'luatex-seed') {   // the same objects, lstate.c recompiled without the define, relinked
+    const dir = path.join(OUT, 'mutant-luatex-seed');
+    fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+    execFileSync('cp', ['-cR', path.join(REPO, 'build/luatex'), path.join(dir, 'build')]);
+    fs.rmSync(path.join(dir, 'build/obj/lua53-lstate.o'));
+    execFileSync(path.join(REPO, 'scripts/build-luatex-wasm.sh'), { stdio: 'ignore', env: { ...process.env, LUATEX_OUT: path.join(dir, 'build'), LUATEX_DIST: path.join(dir, 'dist'), LUATEX_SEED: 'none' } });
+    mod = path.join(dir, 'dist/luatex.mjs');
+  }
+  for (const [job, rel] of [['dviluatex', 'web2c/dviluatex.fmt'], ['dvilualatex', 'web2c/dvilualatex.fmt'], ['luatex', 'web2c/luatex/luatex.fmt']]) {
+    const a = await dumpFmt(mod, 'luatex', job, `${job}.ini`);
+    await nextSecond();
+    const b = await dumpFmt(mod, 'luatex', job, `${job}.ini`);
+    const shipped = read(path.join(TEXMF, rel));
+    const bad = !a || !b ? 'no format dumped' : !a.equals(b) ? `two dumps differ (${a.length} and ${b.length} bytes)`
+      : mutant !== 'luatex-seed' && !a.equals(shipped) ? `the dumps differ from build/texmf's (${a.length} and ${shipped.length} bytes)` : null;
+    if (bad) failed++;
+    console.log(`${`${job}.fmt reproducible`.padEnd(27)} ${bad ? `FAIL: ${bad}` : `ok (luatex.wasm; two dumps a second apart, and build/texmf's: ${a.length} bytes, identical)`}`);
+  }
 }
 
 // ---- the mutant tree: lualatex.fmt dumped by luatex.wasm --------------------------------------

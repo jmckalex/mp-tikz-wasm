@@ -13,8 +13,9 @@ TL="$REPO/vendor/texlive-source"
 NB="$REPO/vendor/native-build"
 GEN="$REPO/build/gen"
 PATCHED="$REPO/build/patched"
-OUT="$REPO/build/luatex"
-DIST="$REPO/dist"
+# (LUATEX_OUT, LUATEX_DIST: elsewhere, for golden-luahbtex.mjs's mutant build)
+OUT="${LUATEX_OUT:-$REPO/build/luatex}"
+DIST="${LUATEX_DIST:-$REPO/dist}"
 W2C="$TL/texk/web2c"
 JSON="$REPO/build/native-luatex-compiles.json"
 EMCC="${EMCC:-emcc}"
@@ -65,9 +66,23 @@ console.log(`==> ${lines.length} recorded compile commands (luaffi excluded)`);
 
 # ---- libraries and shared web2c sources -----------------------------------
 add() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$OUT/compile-list.tsv"; }
+# Lua 5.3 seeds its string hash from the clock (lstate.c: luai_makeseed() is time(NULL)), and
+# mixes in four addresses, which are fixed in wasm. LuaTeX walks Lua tables when it dumps a
+# format, so every dump of dviluatex.fmt, dvilualatex.fmt and luatex.fmt came out different
+# (HANDOVER loose end 15). With luai_makeseed() defined as 0 (lstate.c keeps any definition it
+# is given) the seed is fixed and the dumps are reproducible, as for luahbtex.wasm
+# (build-luahbtex-wasm.sh). The order a Lua table is walked in is unspecified, so any seed is
+# one TeX Live could have drawn; every LuaTeX output of the suites stayed byte-identical with
+# it (only a log statistic that followed the clock, "N fonts using M bytes", is now fixed),
+# and golden-luahbtex.mjs's format check fails without it (--mutant=luatex-seed).
+# The seed still mixes in addresses, so the format bytes follow the wasm's layout: a luatex.wasm
+# built elsewhere (its checkout path is embedded) dumps its own, equally reproducible, bytes.
+# (LUATEX_SEED=none drops it, for that mutant.) Note: a changed flag does not recompile an
+# object on its own: delete obj/lua53-lstate.o, or build from a clean $OUT.
+SEED="${LUATEX_SEED:--Dluai_makeseed()=0U}"; [ "$SEED" = none ] && SEED=""
 for f in "$TL"/libs/lua53/lua53-src/src/*.c; do
   case "$(basename "$f")" in lua.c|luac.c) continue;; esac
-  add "lua53-$(basename "${f%.c}")" "$f" "$LUADEFS"
+  add "lua53-$(basename "${f%.c}")" "$f" "$LUADEFS$([ "$(basename "$f")" = lstate.c ] && [ -n "$SEED" ] && printf ' %s' "$SEED")"
 done
 for f in "$TL"/libs/pplib/pplib-src/src/pp*.c "$TL"/libs/pplib/pplib-src/src/util/*.c; do
   case "$(basename "$f")" in pptest*) continue;; esac
