@@ -328,7 +328,7 @@ seconds) compiles dvipsk's 33 sources and kpathsea with emcc into
 API (docs/08 §4.6): `latex(…, { output: 'dvi' })` returns the DVI (PGF's dvips
 driver); `dvips({ dvi, page?, jobName?, files?, args?, date? })` gives the
 PostScript, of the whole document or of one page (`-p =N -l =N`);
-`ps2pdf({ ps, plain? })` turns it into a PDF on the Ghostscript module;
+`ps2pdf({ ps, plain? })` turns it into a PDF on the lean-pdf Ghostscript module;
 `DviPages` (`src/ts/dvi-pages.ts`) takes a DVI as it arrives and gives
 `pageDvi(N)`, a valid DVI of the preamble, pages before N as skeletons (their
 specials and font definitions, which is all dvips reads from pages it skips),
@@ -341,19 +341,34 @@ copied by `build-texmf.sh`) and its `.pro` headers from the opt-in
 -dOmitXMP` (Ghostscript 10.08's pdfwrite ignores SOURCE_DATE_EPOCH: dates, XMP
 and `/ID` follow the clock; measured) and `<< /NeverEmbed [ ] >>
 setdistillerparams`, so the same PostScript always gives the same bytes and
-every font is embedded; argv[0] is `gs` on every side. **The pinned gs.wasm
-(lean) has no pdfwrite**, only `bbox` and `nullpage`: `ps2pdf()` returns an
-error saying so. Clew-boss's decision: the pin will be a lean-pdf variant, in a
-second section of `vendor/GHOSTSCRIPT.lock` with the lean pin untouched, plus
-the matching native library for a wasm-against-native byte gate; until then
-nothing references an unpinned build.
+every font is embedded; argv[0] is `gs` on every side.
+
+**The lean-pdf pin** (Clew-boss's conditions, 2026-12-17): the port's lean-pdf
+variant (lean + `pdfwrite`), from its commit 5f235aa (origin/main), built from a
+clean `git archive` with SOURCE_DATE_EPOCH=1797500655 and Emscripten 6.0.0, is
+the second section of `vendor/GHOSTSCRIPT.lock` (`section ghostscript-pdf`):
+`gs.js` (90,396 bytes), `gs.wasm` (13,595,494 bytes; the lean one is
+12,468,501), LICENSE, COPYING, and for the gate the native library built from
+the same commit with the same devices (`native/libgs.10.08.dylib`, 18,954,496)
+and its driver `native/gsc`, each by sha256, from `GS_DIR/build/rev-5f235aa/`.
+The lean section above it is byte-for-byte as it was. `vendor-ghostscript.sh`
+fills `vendor/ghostscript-pdf/` (and its `source.tar.gz`, the `git archive` of
+5f235aa, as for lean); `build-ghostscript.sh` writes `dist/ghostscript-pdf/`
+(`gs.mjs`, `gs.wasm`, LICENSE, COPYING, SOURCE.md naming 5f235aa) and leaves
+`dist/ghostscript/` byte-identical. `ps2pdf()` loads it on its first call
+(`ghostscriptPdfBaseUrl`, `modules.ghostscriptPdf`), independent of the
+`ghostscript` option and bundle; dvisvgm keeps the lean module. A module that
+cannot be loaded or has no pdfwrite gives an error result saying so.
+`package-release.sh` ships it as `mp-tikz-wasm-ghostscript-pdf-<version>` with
+its own source archive, and keeps it out of the main archive; `make
+check-nosystem` covers its `gs.wasm` (no process-spawning imports).
 
 The gate, `npm run test:golden:dvips`, 8/8: PostScript byte-equal to TeX
 Live's dvips; `dvips()` through the bundles equal to it but for the command-line
 comment (case 01 ignoring whitespace: updmap's `psfonts.map` spaces the
 encoding string, the bundle's does not; case 06 skipped: T1 Computer Modern needs
-cm-super, which no bundle has); the PDF steps on a native Ghostscript stand-in (the pinned
-tree's `libgs.10.08.dylib`, `scripts/gs-native.py`) against TeX Live's dvips +
+cm-super, which no bundle has); the PDF steps on native Ghostscript (the lean-pdf
+pin's `libgs.10.08.dylib`, `scripts/gs-native.py`) against TeX Live's dvips +
 Homebrew's Ghostscript 10.07: pixels, page counts, pdftotext, fonts embedded,
 byte-identical reruns, no dates, `/ID` or XMP; the page mode: per-page
 PostScript from skeletons byte-equal to the whole DVI's, from a restored state
@@ -362,17 +377,32 @@ document's pages. Case 08 sets state on page 2 for page 3 (Clew-boss found that
 nothing did before: keeping specials for page 1 only passed all seven cases;
 that mutant now fails case 08 and the unit test). `dvips()` makes a font with
 no file an error (blank text), keeping the PostScript; a missing figure stays a
-warning. Gate 5, the wasm Ghostscript (reruns, fresh against warm,
-pixels against the stand-in, fonts, text), skips with the reason until a
-Ghostscript with pdfwrite is pinned. A wasm PDF differs from the
-native one in the font subset prefixes (pdfwrite hashes into a `ulong`, 64 bits
-natively, 32 in wasm) and, between builds with different devices, in the CFF
-glyph order, so bytes are compared wasm against wasm only.
+warning. The PDF steps' native Ghostscript (gates 2-4, the oracle against TeX
+Live's side) is now the lean-pdf native library. Gate 5 runs `ps2pdf()` on
+`dist/ghostscript-pdf/gs.wasm`, whole document and every one-page PDF: reruns
+and a fresh instance (a new MetaPost per page) give the warm one's bytes, and
+the bytes equal the native library's and `gsc`'s (same arguments, argv[0]
+`gs`), with pixels and pdftotext equal to TeX Live's side, fonts embedded, no
+dates, /ID or XMP. One named exception (`NATIVE_DIFF`, self-checking): in
+05-hyperref's whole PDF and page 1's, the URI action dictionary's two keys come
+out in the other order (wasm `/S /URI`, native `/URI /S`). pdfwrite copies them
+in `forall` order, which follows name-table positions, and those differ between
+the builds after that document's run (a small file with the same link matches;
+the order also flips with extra arguments on either side). Reported to the
+coordinator for the port; not patched here.
 
 Links between pages in one-page PDFs lead nowhere: hyperref's links become
 named destinations, and a one-page PDF defines only its own page's; the
 outline exists only in page 1's PDF. Measured and reported (docs/08 §4.6), no
-workaround. Not done: the wasm PDF gate (waits for the pin), CI, a release.
+workaround. Speed (docs/08 §4.6, Node, M4 Max): `ps2pdf()` 42 ms for a page with
+17 fonts and 84 ms for a PSTricks page per later call (about 22 ms of it the
+interpreter's start and end), 122/169 ms for a first call; `pageDvi` + `dvips()`
+19/6 ms. A warm interpreter kept between pages is 2-20 times faster but its
+bytes depend on what ran before, so `ps2pdf()` keeps a fresh one per call. Most
+of the PSTricks page is CMYK colour set-up per instance; `-dUseFastColor` cuts
+it to 25 ms with the same PDF content but a different `%%Invocation` comment, so
+it is not used (a decision for whoever owns the PDF bytes). Not
+done: CI, a release.
 
 ## Where things stand, in one paragraph
 
@@ -1481,10 +1511,10 @@ make contract                    # native mplib + 48 checks
 scripts/native-texlive.sh        # once: web2c pass for pdfTeX
 scripts/native-dvisvgm.sh        # once: dvisvgm config
 scripts/native-luatex.sh         # once: native LuaTeX build, compile commands recorded
-scripts/vendor-ghostscript.sh    # optional: the pinned Ghostscript module from the port (GS_DIR)
+scripts/vendor-ghostscript.sh    # optional: the pinned Ghostscript modules from the port (GS_DIR): lean, lean-pdf
 npm run build:xetex              # optional: XeTeX + xdvipdfmx (fetches fontconfig and expat; the native pass needs Homebrew fontconfig)
 npm run build:dvips              # optional: dvips.wasm (after native-texlive.sh, which configures texk/dvipsk)
-npm run build                    # all wasm, dist/ghostscript, texmf, formats, TypeScript, font database, bundles, hot lists
+npm run build                    # all wasm, dist/ghostscript(-pdf), texmf, formats, TypeScript, font database, bundles, hot lists
                                  # (xetex.fmt, xelatex.fmt and the xetex bundle only once build:xetex has run)
 npm test && npm run test:golden && npm run test:golden:tikz
 npm run build:guide; npm run build:pages; npm run build:standalone
@@ -1504,17 +1534,23 @@ rebuild: `build:texmf` wipes the font database (run `build:fontdb` before
 npm run build && npm run build:guide && npm run build:pages && npm run build:standalone
 npm run package                                   # release/mp-tikz-wasm-<version>.{tar.gz,zip} and, from 0.4.0,
                                                   # release/mp-tikz-wasm-ghostscript-<version>.{tar.gz,zip} (AGPL, apart)
+                                                  # and, with dist/ghostscript-pdf, mp-tikz-wasm-ghostscript-pdf-<version>.*
 git tag v<version> && git push origin main --tags
 gh release create v<version> release/mp-tikz-wasm-<version>.tar.gz release/mp-tikz-wasm-<version>.zip \
   release/mp-tikz-wasm-ghostscript-<version>.tar.gz release/mp-tikz-wasm-ghostscript-<version>.zip \
   release/mp-tikz-wasm-ghostscript-<version>-source.tar.gz \
+  release/mp-tikz-wasm-ghostscript-pdf-<version>.tar.gz release/mp-tikz-wasm-ghostscript-pdf-<version>.zip \
+  release/mp-tikz-wasm-ghostscript-pdf-<version>-source.tar.gz \
   --title "mp-tikz-wasm <version>" --notes-file <notes>
 ```
 
 From 0.4.0 the build needs `vendor/ghostscript/` (`scripts/vendor-ghostscript.sh`)
 for the Ghostscript archive, and for its corresponding source (AGPL): a `git archive` of
 the port at the commit in `vendor/GHOSTSCRIPT.lock`, 90 MB, released as
-`mp-tikz-wasm-ghostscript-<version>-source.tar.gz`. Never release the module without it. Without it, `npm run package` writes only the main
+`mp-tikz-wasm-ghostscript-<version>-source.tar.gz`. Never release the module without it.
+The same holds for `vendor/ghostscript-pdf/` (the lean-pdf module, for `ps2pdf()`):
+its source is the `git archive` of the second section's commit, released as
+`mp-tikz-wasm-ghostscript-pdf-<version>-source.tar.gz`. Without it, `npm run package` writes only the main
 archive, whose `ghostscript` bundle then works only with a module from elsewhere.
 
 **v0.2.1 is released** (2026-09-17, session 8, published by the owner):

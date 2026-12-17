@@ -50,6 +50,7 @@ interface MetaPostOptions {
   bundleBaseUrl?: string;
   ghostscript?: boolean;              // PostScript through Ghostscript; default: the 'ghostscript' bundle is in `bundles` (§4.3)
   ghostscriptBaseUrl?: string;        // where gs.mjs and gs.wasm are; default `ghostscript/` beside index.js
+  ghostscriptPdfBaseUrl?: string;     // ps2pdf()'s Ghostscript, with pdfwrite; default `ghostscript-pdf/` beside index.js (§4.6)
 
   numberSystem?: 'scaled' | 'double' | 'decimal' | 'binary' | 'interval';
   tex?: 'none' | 'plain' | 'etex' | 'latex' | 'auto';
@@ -468,7 +469,7 @@ import { MetaPost, DviPages, DEFAULT_BUNDLES } from 'mp-tikz-wasm';
 const mp = await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'ghostscript'] });
 const { dvi } = await mp.latex(doc, { output: 'dvi' });
 const whole = await mp.dvips({ dvi });                 // whole.ps: the document's PostScript
-const pdf = await mp.ps2pdf({ ps: whole.ps });         // pdf.pdf (needs a Ghostscript with pdfwrite, below)
+const pdf = await mp.ps2pdf({ ps: whole.ps });         // pdf.pdf (Ghostscript with pdfwrite, loaded on the first call; below)
 
 // one page, from the DVI as far as TeX has written it
 const pages = new DviPages();
@@ -480,7 +481,7 @@ const onePage = await mp.ps2pdf({ ps: page.ps });       // a one-page PDF: the p
 | call | options | result |
 | --- | --- | --- |
 | `dvips(o)` | `dvi` (bytes), `page` (one page: its place in the file, 1-based, as `-p =N -l =N`), `jobName` (the PostScript's `%%Title`, default `doc`), `files` (EPS figures, `header=` files), `args` (more dvips options), `date` (the `%%CreationDate`: `'fixed'`, default, `'now'`, or an instant, as `latex()`'s) | `{ status, exitCode, ps, log, diagnostics, stats }`. dvips exits 1 after a problem it carried on from: a figure it could not find is a `'warning'`, with the PostScript; a font it found no file for is an `'error'` (its characters are blank: "dvips found no font file for …", as `latex()` says of dvisvgm's), and the PostScript is still in `ps`; `dvips: ! ...` stops it: `'error'`, `ps` null |
-| `ps2pdf(o)` | `ps` (bytes or a string), `plain` (ps2pdf's arguments alone) | `{ status, exitCode, pdf, log, diagnostics, stats }`; `'error'`, saying why, when the Ghostscript module has no `pdfwrite` |
+| `ps2pdf(o)` | `ps` (bytes or a string), `plain` (ps2pdf's arguments alone) | `{ status, exitCode, pdf, log, diagnostics, stats }`; `'warning'` with what Ghostscript warned of (PSTricks's transparency, for one: "Transparency operations ignored", as with `ps2pdf`); `'error'`, saying why, when Ghostscript failed, or its module could not be loaded or has no `pdfwrite` |
 
 **Same input, same bytes.** dvips's PostScript is dated by `date`, as TeX is.
 Ghostscript 10.08's pdfwrite ignores `SOURCE_DATE_EPOCH`: measured, its
@@ -529,11 +530,55 @@ part of the page) but lead nowhere. A host that shows one page at a time and
 wants them working has to map the destination names to pages itself; nothing
 here does that.
 
-**Ghostscript.** `ps2pdf()` needs a Ghostscript module with the `pdfwrite`
-device. The module pinned now (`vendor/GHOSTSCRIPT.lock`) is the port's lean
-variant, made for dvisvgm, whose only devices are `bbox` and `nullpage`, and
-`ps2pdf()` says so in an `'error'` result. A pinned build with `pdfwrite` is
-to follow (`ghostscriptBaseUrl`, or `modules.ghostscript`, takes one meanwhile).
+**Ghostscript.** `ps2pdf()` runs on a Ghostscript module of its own, with the
+`pdfwrite` device: the Ghostscript port's lean-pdf build, pinned in the second
+section of `vendor/GHOSTSCRIPT.lock` (the port's commit `5f235aa`, Ghostscript
+10.08.0, Emscripten 6.0.0) and served from `dist/ghostscript-pdf/`
+(`gs.mjs`, `gs.wasm`, `LICENSE`, `COPYING`, `SOURCE.md`). It is the lean build
+that dvisvgm uses (the PostScript and PDF interpreters, `%rom%` fonts and init
+files) plus `pdfwrite`: 13,595,494 bytes (9.0 MB gzipped) against the lean
+build's 12,468,501 (8.6 MB), which stays dvisvgm's, in `dist/ghostscript/`. It
+is fetched only when `ps2pdf()` is first called, whatever `ghostscript` and
+`bundles` say; one module serves an instance's later calls, each in a fresh
+Ghostscript interpreter instance. `ghostscriptPdfBaseUrl` says where it is, and
+`modules.ghostscriptPdf` supplies its factory (in-process; a worker loads it from
+beside its `index.js`). A module that cannot be loaded, or has no `pdfwrite`
+(dvisvgm's lean one, say), gives an `'error'` result that says so. Like the lean
+module, it is AGPL and ships apart: `mp-tikz-wasm-ghostscript-pdf-<version>`,
+with its corresponding source (a `git archive` of the port's commit). To build
+it: `GS_DIR=~/Source/ghostscript scripts/build-ghostscript.sh` (`npm run
+build:ghostscript`), which runs `scripts/vendor-ghostscript.sh` (it copies each
+pinned file into `vendor/ghostscript-pdf/`, refusing any whose sha256 differs,
+and makes `source.tar.gz`) and fills `dist/ghostscript-pdf/`; `dist/ghostscript/`
+comes out as before.
+
+**Speed** (Node 23.10, Apple M4 Max, the median of 5 fresh processes for a first
+call and of 50 later calls; page 1 of the gate's Type 1 case, 17 fonts, 461 KB of
+PostScript and a 40 KB PDF, and of its PSTricks case, 149 KB and 2.7 KB):
+
+| | Type 1 page | PSTricks page |
+| --- | --- | --- |
+| `pageDvi(n)` + `dvips()`, first call (imports and compiles `dvips.wasm`) | 44 ms | 24 ms |
+| `pageDvi(n)` + `dvips()`, later calls | 19 ms | 6 ms |
+| `ps2pdf()`, first call (imports `gs.mjs`, compiles and instantiates `gs.wasm`, lists its devices once, converts) | 122 ms | 169 ms |
+| `ps2pdf()`, later calls (one module, a fresh interpreter instance per call) | 42 ms | 84 ms |
+
+Of a later call, about 22 ms is starting and ending the interpreter instance
+(Ghostscript's initialisation, the same for an empty file). Most of the rest of
+the PSTricks page is setting up CMYK colour management, once per instance: a
+line in grey or RGB takes 23–25 ms, the same line in CMYK 76 ms. With
+`-dUseFastColor` the PSTricks page took 25 ms and the Type 1 page 41 ms, with the
+same PDF content, but the option would appear in the `%%Invocation` comment, so
+the bytes would change; it is not used. Of a first call:
+compiling `gs.wasm` 6 ms (V8 compiles lazily, so the first runs are slower too),
+instantiating it 7 ms, the device list 39 ms. Keeping one interpreter instance
+between pages (each page's PostScript run inside `save` … `restore`, a PDF per
+page through `-sOutputFile=out%d.pdf`) measured 20 ms a page for the Type 1 page
+and 4 ms for the PSTricks one, but its PDFs are not always the bytes a fresh
+instance writes: the PSTricks page's were, eight times over; the Type 1 page's
+were not, and differed among themselves (the order of the font resources and of
+some objects follows what the instance ran before). Since `ps2pdf()` promises
+the same bytes for the same PostScript, it keeps a fresh instance per call.
 
 `scripts/golden-dvips.mjs` (`npm run test:golden:dvips`) is the gate, on eight
 cases (Type 1 fonts, EPS through graphicx's dvips driver, PSTricks, colour and
@@ -549,26 +594,34 @@ ignoring whitespace (TeX Live's `psfonts.map`, written by updmap, has
 maps, has no spaces inside the quotes, so dvips writes the braces and wraps the
 lines differently; the bundle's map is left as it is), and the case with
 T1-encoded Computer Modern is skipped (cm-super; the gate checks that `dvips()`
-still reports the font missing). The PDF steps run on a **native Ghostscript stand-in;
-the wasm Ghostscript step waits for a pinned build with pdfwrite**: the native
-library of the pinned Ghostscript 10.08.0 tree, through its C API, a fresh
-instance per conversion, with the same arguments. Against TeX Live's dvips
-through Homebrew's Ghostscript 10.07.0, with ps2pdf's arguments and with the
-reproducible ones: the same page count, every page equal pixel for pixel
-(pdftoppm, 100 dpi), and the same text (pdftotext). The reproducible PDF: the
-same bytes on two runs at different times; no dates, `/ID` or XMP; every font
-embedded (pdffonts). The page mode: every page's PostScript from skeletons is
-byte-equal to dvips's from the whole DVI so far, from a restored `state`, and
-out of order; every one-page PDF has one page, the same bytes on a rerun, every
-font embedded, and the same pixels and text as that page of the whole
-document's PDF. The wasm step (`ps2pdf()` on the pinned `gs.wasm`: reruns, a
-fresh instance against a warm one, pixels against the stand-in, fonts, text)
-reports itself skipped while the pinned module lacks `pdfwrite`. PDF bytes are
-compared wasm against wasm only: as Ghostscript is committed, a native 64-bit
-build and wasm32 write different font subset prefixes (a `ulong` hash) and,
-between builds with different devices, a different CFF glyph order; a
-wasm-against-native byte gate waits for a native library built to match the
-pinned wasm one.
+still reports the font missing). The PDF steps run two Ghostscripts, both
+pinned (the lean-pdf section of `vendor/GHOSTSCRIPT.lock`): `ps2pdf()` on
+`dist/ghostscript-pdf/gs.wasm`, and the native library built from the same
+commit with the same devices and no fused multiply-adds (`libgs.10.08.dylib`,
+through its C API, `scripts/gs-native.py`, a fresh instance per conversion, and
+its driver `gsc`), all with the same arguments and argv[0] `gs`. Native
+Ghostscript is the oracle against TeX Live's dvips through Homebrew's
+Ghostscript 10.07.0, with ps2pdf's arguments and with the reproducible ones: the
+same page count, every page equal pixel for pixel (pdftoppm, 100 dpi), and the
+same text (pdftotext). The reproducible PDF: the same bytes on two runs at
+different times; no dates, `/ID` or XMP; every font embedded (pdffonts). The
+page mode: every page's PostScript from skeletons is byte-equal to dvips's from
+the whole DVI so far, from a restored `state`, and out of order; every one-page
+PDF has one page, the same bytes on a rerun, every font embedded, and the same
+pixels and text as that page of the whole document's PDF. Then the wasm
+Ghostscript, through `ps2pdf()`, for the whole document and every one-page PDF:
+the same bytes on a rerun and from a fresh instance (a new `MetaPost`, so a new
+module) as from a warm one; **byte for byte the native library's PDF, and
+`gsc`'s**; one page per page, no dates, `/ID` or XMP, every font embedded, and
+every page's pixels and text equal to TeX Live's side. One wasm-against-native
+difference is named in the gate (and fails it if it stops happening): in the
+hyperref case, the URI link's action dictionary has its two keys in the other
+order (wasm `/S /URI`, native `/URI /S`) in the whole document's PDF and page
+1's. pdfwrite takes them in the order PostScript's `forall` gives for hyperref's
+`<< /Subtype /URI /URI (…) >>`, which follows the names' places in the name
+table, and after that document's run these differ between the two builds (a
+small file with the same link gives the same bytes on both). Everything else in
+those PDFs, and every other PDF of the eight cases, is byte-identical.
 
 ## 5. The CLI
 
