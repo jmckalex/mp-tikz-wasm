@@ -1,0 +1,12 @@
+% golden-luahbtex: Latin Modern (the tree's OTF files), luaotfload's harf mode (HarfBuzz)
+\pdfvariable suppressoptionalinfo 512
+\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{lmroman10}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, Renderer=HarfBuzz]
+\begin{document}
+\section{HarfBuzz mode}
+Office affluent fjord: fi fl ff ffi ffl. Kerning AVA To Wa Ty ``quotes'' and `single'.
+Na\"ive caf\'e, \AE sop, \oe uvre, Stra\ss e; naïve café Æsop œuvre Straße --- en--dash.
+\textbf{Bold office} and \textit{italic affluence}.
+\[ \int_0^1 x^2\,dx = \frac13, \qquad \sum_{k=1}^n k = \frac{n(n+1)}{2}. \]
+\end{document}

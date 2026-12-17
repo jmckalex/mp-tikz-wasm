@@ -1,0 +1,20 @@
+% golden-luahbtex: OpenType features through HarfBuzz (Latin Modern: onum, zero, frac, dlig, tnum)
+\pdfvariable suppressoptionalinfo 512
+\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{lmroman10}[Extension=.otf, UprightFont=*-regular, Renderer=HarfBuzz]
+\begin{document}
+Default: 0123456789, 1/2 3/4, office.
+
+{\addfontfeatures{Numbers=OldStyle}Old style: 0123456789.}
+
+{\addfontfeatures{Numbers=SlashedZero}Slashed zero: 100 2020.}
+
+{\addfontfeatures{Fractions=On}Fractions: 1/2 3/4 5/8.}
+
+{\addfontfeatures{Ligatures=Rare}Rare ligatures: office, act, fast.}
+
+{\addfontfeatures{Ligatures=NoCommon}No common ligatures: office affluent.}
+
+{\addfontfeatures{RawFeature=+tnum}Tabular: 1111 / 8888.}
+\end{document}

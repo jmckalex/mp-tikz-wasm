@@ -1,0 +1,14 @@
+% golden-luahbtex: Arabic (Amiri), Renderer=HarfBuzz, right to left
+% fonts: truetype/public/amiri/Amiri-Regular.ttf
+\pdfvariable suppressoptionalinfo 512
+\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{Amiri-Regular.ttf}[Renderer=HarfBuzz, Script=Arabic]
+\begin{document}
+\pardir TRT \textdir TRT
+بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+
+اللغة العربية جميلة، وهذا اختبار للتشكيل ووصل الحروف: لا، لله، محمد، في، مستشفى.
+
+{\addfontfeatures{RawFeature=+ss01}المجموعة الأسلوبية الأولى: كلمة، كتب، ليلى.}
+\end{document}

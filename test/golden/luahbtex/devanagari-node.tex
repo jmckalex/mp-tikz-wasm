@@ -1,0 +1,12 @@
+% golden-luahbtex: Devanagari (Shobhika), Renderer=Node, the same text: it must come out differently from devanagari-harf
+% fonts: opentype/public/shobhika/Shobhika-Regular.otf
+% differs-from: devanagari-harf
+\pdfvariable suppressoptionalinfo 512
+\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{Shobhika-Regular.otf}[Renderer=Node, Script=Devanagari]
+\begin{document}
+हिन्दी भाषा। धर्म, अर्थ, कर्म, क्षत्रिय, श्री, किताब, प्रार्थना, द्वार, शुद्ध, विद्या, स्त्री, ट्रक, कृष्ण।
+
+संस्कृतम् जगतः एकतमा अतिप्राचीना समृद्धा शास्त्रीया च भाषासु वर्तते।
+\end{document}
