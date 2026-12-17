@@ -57,14 +57,16 @@ export function parseMakeindexLog(ilg: string): Diagnostic[] {
  * What dvips printed. dvips says everything with its name first, argv[0] as it was called
  * (dvipsk/dvips.c, error_with_perror; /bin/dvips here): `dvips: ! message` stops it, any other
  * `dvips: message` is a problem it carries on after (a figure it could not find, a font it had
- * to replace), though it then exits 1. Neither names a place in the DVI file, so the
- * diagnostics have no file and no line.
+ * to replace), though it then exits 1. Those are warnings, except a font it found no file for
+ * at all (`PK font ecrm1000 not found; characters will be left blank.`, loadfont.c): the
+ * PostScript has blank space where its text was, so that is an error, as dvisvgm's missing
+ * fonts are in latex(). None names a place in the DVI file, so no file and no line.
  */
 export function parseDvipsLog(log: string): Diagnostic[] {
   const out: Diagnostic[] = [];
   for (const l of log.split(/\r?\n/)) {
     const m = /^(?:\S*\/)?dvips: (! )?(.*)$/.exec(l);
-    if (m && m[2].trim()) out.push({ severity: m[1] ? 'error' : 'warning', source: 'dvips', message: m[2].trim() });
+    if (m && m[2].trim()) out.push({ severity: m[1] || /characters will be left blank/.test(m[2]) ? 'error' : 'warning', source: 'dvips', message: m[2].trim() });
   }
   return out;
 }

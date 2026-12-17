@@ -707,15 +707,27 @@ export class MetaPostCore {
       onLine: (l) => { this.env.onLog?.(l); this.logger.debug('dvips', l); },
     });
     const diagnostics = parseDvipsLog(r.log);
-    // dvips exits 1 after a problem it carried on from (a missing figure) as after one that stopped
-    // it (`dvips: ! ...`); only the second leaves the PostScript unfinished
-    if (diagnostics.some((d) => d.severity === 'error')) ps = null;
+    // dvips exits 1 after a problem it carried on from (a missing figure, a missing font) as
+    // after one that stopped it (`dvips: ! ...`); only the second leaves the PostScript unfinished
+    const fatal = /^(?:\S*\/)?dvips: ! /m.test(r.log);
+    if (fatal) ps = null;
     else if (!ps || (r.exitCode !== 0 && !diagnostics.length)) {
       const said = r.log.split('\n').filter((l) => l.trim() && !/^This is dvips/.test(l)).slice(-3).join(' ');
       diagnostics.push({ severity: 'error', source: 'dvips', message: said || `dvips failed (exit ${r.exitCode})` });
       ps = null;
     }
-    const status: Status = !ps ? 'error' : diagnostics.length ? 'warning' : 'ok';
+    // a font with no file at all: its characters are blank, so the page is wrong, though dvips
+    // wrote it. One error naming them, as latex() says of dvisvgm's; the PostScript is still returned.
+    const blank = diagnostics.filter((d) => /characters will be left blank/.test(d.message));
+    if (blank.length) {
+      const names = [...new Set(blank.map((d) => /^(?:PK )?[Ff]ont (\S+?)(?:\.\d+pk)?(?: at \d+(?: dpi)?)? not found/.exec(d.message)?.[1] ?? d.message))];
+      const help = names.some((f) => /^(ec|tc)[a-z]{2}\d{4}$/.test(f))
+        ? ['T1-encoded Computer Modern (ec*, tc* fonts) needs cm-super, which no bundle has: \\usepackage{lmodern} uses Latin Modern, which is bundled']
+        : undefined;
+      diagnostics.splice(0, diagnostics.length, ...diagnostics.filter((d) => !blank.includes(d)),
+        { severity: 'error', source: 'dvips', message: `dvips found no font file for ${names.join(', ')}: their characters are blank in the PostScript (no entry in the font map, or the font is not bundled)`, ...(help ? { help } : {}) });
+    }
+    const status: Status = !ps || diagnostics.some((d) => d.severity === 'error') ? 'error' : diagnostics.length ? 'warning' : 'ok';
     const totalMs = now() - t0;
     this.report(diagnostics);
     const out = ps as Uint8Array | null;

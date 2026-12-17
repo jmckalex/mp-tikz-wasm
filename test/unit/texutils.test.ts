@@ -76,11 +76,15 @@ describe('parseDvipsLog', () => {
 ' TeX output 2025.01.01:0000' -> doc.ps
 </texmf/dvips/base/tex.pro></texmf/dvips/base/texps.pro>. [1
 /bin/dvips: Could not find figure file nothere.eps; continuing.
+/bin/dvips: PK font ecrm1000 not found; characters will be left blank.
+/bin/dvips: Font cmr10 at 657 not found; scaling 600 instead.
 ]
 dvips: ! Bad DVI file: first byte not preamble
 `;
     expect(parseDvipsLog(log)).toEqual([
       { severity: 'warning', source: 'dvips', message: 'Could not find figure file nothere.eps; continuing.' },
+      { severity: 'error', source: 'dvips', message: 'PK font ecrm1000 not found; characters will be left blank.' },   // blank text: an error
+      { severity: 'warning', source: 'dvips', message: 'Font cmr10 at 657 not found; scaling 600 instead.' },
       { severity: 'error', source: 'dvips', message: 'Bad DVI file: first byte not preamble' },
     ]);
     expect(parseDvipsLog("' TeX output 2025.01.01:0000' -> doc.ps\n[1] [2]\n")).toEqual([]);

@@ -92,6 +92,22 @@ describe.skipIf(!built)('dvips', () => {
     expect(missing.diagnostics).toEqual([{ severity: 'warning', source: 'dvips', message: 'Could not find figure file nothere.eps; continuing.' }]);
   }, 60_000);
 
+  it('makes a font with no file an error, as latex() does, and still returns the PostScript', async () => {
+    // T1-encoded Computer Modern is cm-super's, which no bundle has: its text would be blank
+    const t1 = await mp.latex(String.raw`\documentclass{article}\usepackage[T1]{fontenc}\begin{document}Blank text.\end{document}`, { output: 'dvi' });
+    const r = await mp.dvips({ dvi: t1.dvi });
+    expect(r.status).toBe('error');
+    expect(r.ps).not.toBeNull();
+    expect(r.diagnostics).toEqual([{
+      severity: 'error', source: 'dvips',
+      message: 'dvips found no font file for ecrm1000: their characters are blank in the PostScript (no entry in the font map, or the font is not bundled)',
+      help: ['T1-encoded Computer Modern (ec*, tc* fonts) needs cm-super, which no bundle has: \\usepackage{lmodern} uses Latin Modern, which is bundled'],
+    }]);
+    // with lmodern the same text has its fonts
+    const lm = await mp.latex(String.raw`\documentclass{article}\usepackage[T1]{fontenc}\usepackage{lmodern}\begin{document}Text.\end{document}`, { output: 'dvi' });
+    expect((await mp.dvips({ dvi: lm.dvi })).status).toBe('ok');
+  }, 60_000);
+
   // The pinned gs.wasm is the lean build, without pdfwrite: ps2pdf() says so. With a module that
   // has pdfwrite, the PDF is checked instead.
   it.skipIf(!withGhostscript)('turns the PostScript into a PDF, or says why it cannot', async (ctx) => {

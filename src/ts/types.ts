@@ -371,10 +371,12 @@ export interface DvipsOptions {
 export interface DvipsResult {
   /** 'ok'; 'warning' when dvips reported a problem it carried on from (a figure it could not
    *  find, a font it replaced) and wrote the PostScript, though it exits 1 then; 'error' when it
-   *  stopped (`dvips: ! ...`) or wrote no PostScript. */
+   *  stopped (`dvips: ! ...`), wrote no PostScript, or found no file for a font, whose
+   *  characters are then blank (the PostScript is still returned). */
   status: Status;
   exitCode: number;
-  /** The PostScript, or null (status 'error'). */
+  /** The PostScript, or null when dvips stopped or wrote none. With a missing font it is there,
+   *  with status 'error': the pages are drawn, the missing font's text left blank. */
   ps: Uint8Array | null;
   /** What dvips printed. */
   log: string;
