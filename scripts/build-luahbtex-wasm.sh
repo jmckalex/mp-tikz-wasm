@@ -26,8 +26,9 @@ TL="$REPO/vendor/texlive-source"
 NB="$REPO/vendor/native-luahbtex"
 GEN="$REPO/build/gen"
 PATCHED="$REPO/build/patched"
-OUT="$REPO/build/luahbtex"
-DIST="$REPO/dist"
+# (LUAHBTEX_OUT, LUAHBTEX_DIST: elsewhere, for golden-luahbtex.mjs's mutant builds)
+OUT="${LUAHBTEX_OUT:-$REPO/build/luahbtex}"
+DIST="${LUAHBTEX_DIST:-$REPO/dist}"
 W2C="$TL/texk/web2c"
 JSON="$REPO/build/native-luahbtex-compiles.json"
 J="$REPO/build/native-luahbtex-compiles"
@@ -48,7 +49,12 @@ cp "$NB/texk/kpathsea/paths.h" "$NB/texk/kpathsea/kpathsea.h" "$OUT/include/kpat
 sed -e '/#define IPC 1/d' -e '/HAVE_APPLICATIONSERVICES/d' -e 's|^#define HAVE_LIBFONTCONFIG 1$|/* #undef HAVE_LIBFONTCONFIG */|' "$NB/texk/web2c/w2c/c-auto.h" > "$OUT/include/w2c/c-auto.h"
 sed -e 's/#define ZZIP_SIZEOF_LONG  8/#define ZZIP_SIZEOF_LONG  4/' "$NB/libs/zziplib/include/zzip/_config.h" > "$OUT/include/zzip/_config.h"
 
-COMMON="$OPT -w -fno-strict-aliasing -sUSE_ZLIB=1 -sUSE_LIBPNG=1 -I$OUT/include -ffile-prefix-map=$REPO=/mp-tikz-wasm"
+# The tangled mplib (build/gen) names, in its #line directives, the checkout it was tangled in,
+# which may be another one (a clone of build/): map that one too, so no path of either survives.
+GENREPO="$(grep -m1 '^#line [0-9]* ".*/build/patched/mp\.w"$' "$GEN/mp.c" | sed 's|^#line [0-9]* "\(.*\)/build/patched/mp\.w"$|\1|')"
+PREFIXMAP="-ffile-prefix-map=$REPO=/mp-tikz-wasm"
+[ -n "$GENREPO" ] && [ "$GENREPO" != "$REPO" ] && PREFIXMAP="$PREFIXMAP -ffile-prefix-map=$GENREPO=/mp-tikz-wasm"
+COMMON="$OPT -w -fno-strict-aliasing -sUSE_ZLIB=1 -sUSE_LIBPNG=1 -I$OUT/include $PREFIXMAP"
 LUADEFS="-DLUA_COMPAT_MODULE -DLUA_COMPAT_5_2 -DLUAI_HASHLIMIT=6 -DLUA_USE_POSIX -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -I$NB/libs/lua53/include"
 
 # ---- the compile list: recorded native commands, rewritten -----------------
@@ -99,9 +105,20 @@ console.log(`==> ${lines.length} recorded compile commands (luaffi excluded)`);
 
 # ---- libraries and shared web2c sources: as build-luatex-wasm.sh -------------
 add() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$OUT/compile-list.tsv"; }
+# Lua 5.3 seeds its string hash from the clock (lstate.c: luai_makeseed() is time(NULL)), and
+# LuaTeX walks Lua tables when it dumps a format, so two dumps of the same lualatex.fmt differed
+# (HANDOVER loose end 15, luatex.wasm's formats). lstate.c mixes the time with four addresses
+# (the state, a local, luaO_nilobject, lua_newstate); a wasm module's addresses are the same in
+# every run (no address randomisation in its linear memory), so with the time fixed the whole
+# seed is fixed and the dump is reproducible. The order a Lua table is walked in is unspecified,
+# so any seed is one TeX Live could have drawn; the PDF gate (golden-luahbtex.mjs) shows the
+# output bytes equal the native build's, which keeps its clock seed, and its format check fails
+# without this define (--mutant=seed). luahbtex.wasm only: luatex.wasm is left as it is.
+# (LUAHBTEX_SEED=none drops it, for that mutant.)
+SEED="${LUAHBTEX_SEED:--Dluai_makeseed()=0U}"; [ "$SEED" = none ] && SEED=""
 for f in "$TL"/libs/lua53/lua53-src/src/*.c; do
   case "$(basename "$f")" in lua.c|luac.c) continue;; esac
-  add "lua53-$(basename "${f%.c}")" "$f" "$LUADEFS"
+  add "lua53-$(basename "${f%.c}")" "$f" "$LUADEFS$([ "$(basename "$f")" = lstate.c ] && [ -n "$SEED" ] && printf ' %s' "$SEED")"
 done
 for f in "$TL"/libs/pplib/pplib-src/src/pp*.c "$TL"/libs/pplib/pplib-src/src/util/*.c; do
   case "$(basename "$f")" in pptest*) continue;; esac
