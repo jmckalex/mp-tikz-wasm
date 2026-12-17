@@ -76,15 +76,58 @@ describe.skipIf(!built)('luahblatex', () => {
     await expect(mp.latex(PROBE, { engine: 'luahblatex', output: 'dvi' })).rejects.toThrow(/engine 'luahblatex' makes PDF.*engine 'lualatex' for DVI/);
   });
 
-  it("'luahblatex' on the bundles, which have no lualatex.fmt, says where the format has to be", async () => {
+  it("'luahblatex' without the 'luahbtex' bundle names the bundle", async () => {
     const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
-    const bundled = await MetaPost.create({ logLevel: 'silent', bundles: DEFAULT_BUNDLES });
+    const bundled = await MetaPost.create({ logLevel: 'silent', bundles: [...DEFAULT_BUNDLES, 'opentype'] });
     try {
       const r = await bundled.latex(String.raw`\documentclass{article}\begin{document}x\end{document}`, { engine: 'luahblatex', output: 'pdf' });
       expect(r.status).toBe('fatal');
-      expect(r.diagnostics.map((d: any) => d.message)).toEqual(['LuaHBTeX found no format web2c/luahbtex/lualatex.fmt: no bundle carries it yet; give latex() a texmf tree with it (texmfDir, built by scripts/make-formats.mjs)']);
+      expect(r.diagnostics.map((d: any) => d.message)).toEqual(["LuaHBTeX found no format web2c/luahbtex/lualatex.fmt: the 'luahbtex' bundle, which has it, is not loaded"]);
+      expect(r.diagnostics[0].help.join(' ')).toContain("bundles: [...DEFAULT_BUNDLES, 'opentype', 'luahbtex']");
     } finally { bundled.dispose(); }
   }, 60_000);
+});
+
+// The opt-in `luahbtex` bundle (web2c/luahbtex/lualatex.fmt, nothing else) with 'opentype' and the
+// defaults, and no texmfDir: each gate case (scripts/golden-luahbtex.mjs, which proves texmfDir mode
+// byte-equal to native LuaHBTeX) gives the same PDF, byte for byte, as on the tree the bundles are
+// cut from. Fonts no bundle has are TeX Live's (OFL), copied at run time; a case without them skips.
+const GATE = path.join(REPO, 'test/golden/luahbtex');
+const TLFONTS = '/usr/local/texlive/2025/texmf-dist/fonts';
+const gateCases = fs.existsSync(GATE) ? fs.readdirSync(GATE).filter((f) => f.endsWith('.tex')).sort() : [];
+const gateFonts = (src: string) => [...src.matchAll(/^% fonts: (.*)$/gm)].flatMap((m) => m[1].trim().split(/\s+/)).map((p) => path.join(TLFONTS, p));
+const bundleBuilt = built && fs.existsSync(path.join(REPO, 'dist/bundles/luahbtex/manifest.json'));
+
+describe.skipIf(!bundleBuilt)("the 'luahbtex' bundle", () => {
+  let onTree: any, onBundles: any;
+  beforeAll(async () => {
+    const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
+    onTree = await MetaPost.create({ logLevel: 'silent', texmfDir: TEXMF });
+    onBundles = await MetaPost.create({ logLevel: 'silent', bundles: [...DEFAULT_BUNDLES, 'opentype', 'luahbtex'] });
+  }, 60_000);
+  afterAll(() => { onTree?.dispose(); onBundles?.dispose(); });
+
+  it('carries lualatex.fmt alone, and is in no default', async () => {
+    const { DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
+    expect(DEFAULT_BUNDLES).not.toContain('luahbtex');
+    const m = JSON.parse(fs.readFileSync(path.join(REPO, 'dist/bundles/luahbtex/manifest.json'), 'utf8'));
+    expect(Object.keys(m.files)).toEqual(['web2c/luahbtex/lualatex.fmt']);
+    expect(m.files['web2c/luahbtex/lualatex.fmt'].size).toBe(fs.statSync(path.join(TEXMF, 'web2c/luahbtex/lualatex.fmt')).size);
+  });
+
+  for (const c of gateCases) {
+    const src = fs.readFileSync(path.join(GATE, c), 'utf8');
+    const fonts = gateFonts(src);
+    it.skipIf(!fonts.every((f) => fs.existsSync(f)))(`${c}: the same PDF as on the tree`, async () => {
+      const files = Object.fromEntries(fonts.map((f) => [path.basename(f), fs.readFileSync(f)]));
+      const a = await onTree.latex(src, { engine: 'luahblatex', output: 'pdf', files });
+      const b = await onBundles.latex(src, { engine: 'luahblatex', output: 'pdf', files });
+      expect(a.status).toBe('ok');
+      expect(b.status).toBe('ok');
+      expect(b.texLog).toMatch(/^This is LuaHBTeX, Version 1\.21\.0/);
+      expect(Buffer.from(b.pdf).equals(Buffer.from(a.pdf))).toBe(true);
+    }, 60_000);
+  }
 });
 
 // Each engine, as each of its prognames, asked for the two new formats by name: none finds them

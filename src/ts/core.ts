@@ -443,8 +443,9 @@ export class MetaPostCore {
     // 'tex' is Knuth-compatible plain.fmt without it (make-formats.mjs dumps it as plain.fmt,
     // progname tex); the LuaTeX engines use TeX Live's DVI-mode formats dvilualatex / dviluatex.
     // 'luahblatex' runs lualatex.fmt, which make-formats.mjs puts in TeX Live's per-engine
-    // web2c/luahbtex/ where the tree's TEXFORMATS (web2c only) never finds it by name: it is
-    // named by its path, and progname is lualatex, as TeX Live's lualatex runs it.
+    // web2c/luahbtex/ (and the opt-in `luahbtex` bundle carries there), where the tree's
+    // TEXFORMATS (web2c only) never finds it by name: it is named by its path, and progname is
+    // lualatex, as TeX Live's lualatex runs it.
     let fmt: string = engine === 'plain' ? 'etex' : engine === 'tex' ? 'plain' : engine === 'lualatex' ? 'dvilualatex' : engine === 'luatex' ? 'dviluatex' : hb ? 'lualatex' : engine;
     const progname = engine === 'plain' ? 'etex' : lua ? fmt : engine;
     // the pre-warmed snapshot: latex.fmt with pgf/pgfplots/tikz-cd preloaded
@@ -933,7 +934,7 @@ function ftypeName(t: number): string { return t === MPX_FTYPE_TFM ? 'tfm' : t =
 // ('luahblatex', opt-in, is known too but not listed: the message for an engine latex() does not
 // know stays as it was)
 const LATEX_ENGINES = ['latex', 'plain', 'etex', 'tex', 'lualatex', 'luatex', 'xelatex', 'xetex', 'auto'];
-const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-plain', plain: 'tex-plain', dvilualatex: 'luatex', dviluatex: 'luatex', tikz: 'tikz-snapshot', xelatex: 'xetex', xetex: 'xetex' };
+const FORMAT_BUNDLE: Record<string, string> = { latex: 'latex-core', etex: 'tex-plain', plain: 'tex-plain', dvilualatex: 'luatex', dviluatex: 'luatex', tikz: 'tikz-snapshot', xelatex: 'xetex', xetex: 'xetex', lualatex: 'luahbtex' };
 /** Where xetex.wasm finds fontconfig's configuration (the `xetex` bundle's, TeX Live's font
  *  directories) and ICU's data, which TeX Live's xetex has compiled in */
 const XETEX_ENV = { FONTCONFIG_FILE: `${TEXMF_ROOT}/fonts/conf/fonts.conf`, ICU_DATA: `${TEXMF_ROOT}/icu` };
@@ -956,7 +957,8 @@ function noHardLinks(FS: TexModule['FS']): void {
  */
 function noOutputDiagnostic(what: 'DVI' | 'XDV' | 'PDF', exitCode: number, terminal: string, engine: string, fmt: string): Diagnostic {
   if (/^I can't find the format file `[^']*'!$/m.test(terminal)) {
-    if (engine === 'luahblatex') return { severity: 'error', source: 'tex', message: `LuaHBTeX found no format web2c/luahbtex/${fmt}.fmt: no bundle carries it yet; give latex() a texmf tree with it (texmfDir, built by scripts/make-formats.mjs)` };
+    if (engine === 'luahblatex') return { severity: 'error', source: 'tex', message: `LuaHBTeX found no format web2c/luahbtex/${fmt}.fmt: the '${FORMAT_BUNDLE[fmt]}' bundle, which has it, is not loaded`,
+      help: ["load it with 'opentype', which has LaTeX's default fonts under LuaHBTeX: bundles: [...DEFAULT_BUNDLES, 'opentype', 'luahbtex']; or give latex() a texmf tree with the format (texmfDir; scripts/make-formats.mjs writes it)"] };
     if (!LATEX_ENGINES.includes(engine)) return { severity: 'error', source: 'tex', message: `engine '${engine}' is not one of ${LATEX_ENGINES.map((e) => `'${e}'`).join(', ')}: TeX found no format ${fmt}.fmt`,
       help: ["pdfLaTeX is engine 'latex' (with output: 'pdf' for a PDF), LuaLaTeX is 'lualatex' and XeLaTeX is 'xelatex'"] };
     return { severity: 'error', source: 'tex', message: `TeX found no format ${fmt}.fmt: ${FORMAT_BUNDLE[fmt] ? `the '${FORMAT_BUNDLE[fmt]}' bundle, which has it, is not loaded` : 'no bundle loaded here has it'}` };

@@ -448,7 +448,9 @@ document has), no interactive error recovery, no minted (it needs Python), no
 biber (BibTeX and natbib, or a `thebibliography` the host writes, instead).
 The `runScript` and `makeText` callbacks force in-process mode. Under LuaTeX,
 OpenType shaping is luaotfload's Lua `mode=node`, not HarfBuzz (this is
-`luatex`, not `luahbtex`), so `mode=harf` and Graphite features are out there;
+`luatex`, not `luahbtex`), so `mode=harf` and Graphite features are out there
+(TeX Live's `lualatex` on LuaHBTeX is `engine: 'luahblatex'`, PDF only, with the
+opt-in `luahbtex` bundle: docs/08 §4.7);
 XeTeX (`engine: 'xelatex'`, the opt-in `xetex` bundle: docs/08 §4.5) shapes
 with HarfBuzz and Graphite2 and finds fonts through fontconfig.
 

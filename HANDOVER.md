@@ -435,12 +435,21 @@ Live's per-engine directories:
 - plain `web2c/luatex/luatex.fmt`, with luatex.wasm, for TeXforge. It is not
   byte-reproducible (loose end 15).
 
-Neither is found by name, nor bundled: `ls-R` and the bundles are unchanged.
+Neither is found by name, and `ls-R` is unchanged.
+
+**Bundle** (branch `luahbtex-2`, the owner's yes of 2026-12-17). `lualatex.fmt`
+is the opt-in `luahbtex` bundle's, and nothing else is: 6.37 MB raw, 3.69 MB
+gzipped, 3.23 MB with brotli. It is the last recipe in `build-bundles.mjs`, so
+every other bundle rebuilds byte-identical and `index.json` only gains its
+entry. Load it with `opentype`:
+`bundles: [...DEFAULT_BUNDLES, 'opentype', 'luahbtex']`. Without `opentype`,
+LaTeX reverts to OT1. Plain `luatex.fmt` is in no bundle.
 
 **API.** `latex(…, { engine: 'luahblatex', output: 'pdf' })` runs it, PDF
-only (docs/08 §4.7). It needs `texmfDir` until a bundle carries the format;
-whether one should, and at what size, is the owner's call. `'lualatex'` and the
-default are unchanged, pinned by `test/e2e/luahbtex.test.ts`.
+only (docs/08 §4.7), on the bundle or on `texmfDir`; the two give the same
+PDFs on the gate's cases (`test/e2e/luahbtex.test.ts`). `'lualatex'` and the
+default are unchanged, pinned by the same file; `'auto'` never picks
+`'luahblatex'`.
 
 **Gate.** `npm run test:golden:luahbtex`. The 6 cases are byte-equal to the
 native build of the pinned source, and pixel- and text-equal to TeX Live's
@@ -451,8 +460,8 @@ mutants must fail: `nohb`, `fmt-luatex` and `seed`.
 - A later run in the same instance can swap two ToUnicode entries for Arabic
   presentation forms. TeX Live's lualatex does the same; it is luaotfload's
   harf cache (docs/14 §18).
-- Not done: the CLI (`--engine` does not take `luahblatex`), CI, a bundle and
-  a release.
+- Not done: the CLI (`--engine` does not take `luahblatex`), CI and a
+  release.
 
 ## Where things stand, in one paragraph
 

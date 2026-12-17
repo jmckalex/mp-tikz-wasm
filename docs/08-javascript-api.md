@@ -643,7 +643,7 @@ LuaTeX without HarfBuzz in DVI mode (TeX Live's `dvilualatex`), and there
 `'auto'` never picks `'luahblatex'`.
 
 ```js
-const mp = await MetaPost.create({ texmfDir: 'build/texmf' });
+const mp = await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'opentype', 'luahbtex'] });
 const r = await mp.latex(String.raw`\documentclass{article}
 \usepackage{fontspec}
 \setmainfont{Shobhika-Regular.otf}[Renderer=HarfBuzz, Script=Devanagari]
@@ -654,14 +654,23 @@ const r = await mp.latex(String.raw`\documentclass{article}
 - **PDF only.** TeX Live has no DVI-mode LuaHBTeX format (`fmtutil.cnf` builds
   `dvilualatex` with `luatex`), so SVG or DVI output with `'luahblatex'` is an
   error that says to use `'lualatex'`.
-- **No bundle yet.** Its format is in no bundle (the owner's decision, with
-  the sizes below): run it with `texmfDir` on a tree that has
-  `web2c/luahbtex/lualatex.fmt` (`scripts/make-formats.mjs` writes it). The
-  format is there, in TeX Live's per-engine layout, and is loaded by its path;
-  no engine finds it by name (`TEXFORMATS` is `web2c/` alone, and `ls-R` leaves
+- **The opt-in `luahbtex` bundle, with `opentype`.** The bundle is the
+  format alone, `web2c/luahbtex/lualatex.fmt`: 6.37 MB (6,526,411 bytes),
+  3.69 MB gzipped (`-9`), 3.23 MB with brotli (`-q 11`). It is in no default,
+  and nothing loads it for you: load it with `opentype`, which has
+  `luaotfload` and LaTeX's default fonts under LuaHBTeX (TU-encoded Latin
+  Modern). Without `opentype`, `luaotfload` is missing, so LaTeX reverts to
+  OT1 with Latin Modern's Type 1 fonts (the log says `Error in luaotfload:
+  reverting to OT1`), and `fontspec` is missing too. Every other file it
+  reads is in the other bundles. Without the bundle, the error names it. With
+  `texmfDir`, the tree's own `web2c/luahbtex/lualatex.fmt` is used
+  (`scripts/make-formats.mjs` writes it), and the bundles give the same PDFs,
+  byte for byte (`test/e2e/luahbtex.test.ts`, on the gate's cases). The
+  format is in TeX Live's per-engine layout and is loaded by its path; no
+  engine finds it by name (`TEXFORMATS` is `web2c/` alone, and `ls-R` leaves
   the per-engine directories out), so it can never shadow another format.
   The same holds for `web2c/luatex/luatex.fmt`, plain LuaTeX's (`fmtutil.cnf`:
-  `luatex luatex luatex.ini`), built for TeXforge.
+  `luatex luatex luatex.ini`), built for TeXforge and in no bundle.
 - **`luahbtex.wasm` is imported on its first use**, like `xetex.wasm`
   (`modules.luahbtex` replaces it). It is LuaTeX's sandbox with HarfBuzz
   added: no shell escape, `os.execute`, `io.popen`, `os.exec` and `os.spawn`

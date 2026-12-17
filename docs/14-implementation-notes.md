@@ -1213,9 +1213,11 @@ This tree's `TEXFORMATS` has no `{/$engine,}`, and `ls-R` (from
 no engine finds either format by name. `latex()` names the format by its
 path. `test/e2e/luahbtex.test.ts` asks every engine, as each of its prognames,
 for both formats by name, and none finds them. `build-texmf.sh`'s keep step
-carries `web2c/<engine>/` through a rebuild. Neither file is in a bundle:
-`build-bundles.mjs` assigns `web2c/` files by name, and the bundles and
-`index.json` rebuild byte-identical with the formats present.
+carries `web2c/<engine>/` through a rebuild. `build-bundles.mjs` assigns
+`web2c/` files by name. `lualatex.fmt` is the opt-in `luahbtex` bundle's,
+the last recipe, so with it every other bundle rebuilds byte-identical and
+`index.json` gains only that entry, at its end. Plain `luatex.fmt` is in no
+bundle.
 
 **One output difference from run to run, upstream's.** In a long-lived
 instance, a later `'luahblatex'` run of the Arabic case can give a PDF one
