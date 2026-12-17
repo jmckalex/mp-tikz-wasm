@@ -20,8 +20,14 @@ echo "==> assembling $OUT from $TEXMF"
 # first tree that contains REL.
 TEXMF_TREES="$(kpsewhich -expand-path '$TEXMF' 2>/dev/null | tr ':' '\n' | awk 'NF && !seen[$0]++')"
 tree_with() { for t in $TEXMF_TREES; do [ -e "$t/$1" ] && { echo "$t"; return 0; }; done; return 1; }
-# keep formats already built by tex.wasm (scripts/make-formats.mjs) across rebuilds
+# keep formats already built by tex.wasm (scripts/make-formats.mjs) across rebuilds: those in
+# web2c/, and those in TeX Live's per-engine web2c/<engine>/ (web2c/luahbtex/lualatex.fmt,
+# web2c/luatex/luatex.fmt), each back in its own directory
 KEEP="$(mktemp -d)"; cp "$OUT"/web2c/*.fmt "$KEEP/" 2>/dev/null || true
+for d in "$OUT"/web2c/*/; do
+  [ -d "$d" ] && ls "$d"*.fmt > /dev/null 2>&1 || continue
+  mkdir -p "$KEEP/engine/$(basename "$d")" && cp "$d"*.fmt "$KEEP/engine/$(basename "$d")/"
+done
 rm -rf "$OUT"
 mkdir -p "$OUT"/{web2c,tex/plain/base,tex/plain/config,tex/generic,tex/latex,fonts/tfm,fonts/vf,fonts/type1,fonts/map,fonts/enc,metapost/base}
 
@@ -29,7 +35,9 @@ cp "$REPO/bundles/texmf.cnf" "$OUT/web2c/texmf.cnf"
 # the 8-bit printing table TeX Live's etex and latex formats are built with (make-formats.mjs);
 # dumped in the formats, so it never ships
 cp "$TEXMF/web2c/cp227.tcx" "$OUT/web2c/cp227.tcx"
-cp "$KEEP"/*.fmt "$OUT/web2c/" 2>/dev/null || true; rm -rf "$KEEP"
+cp "$KEEP"/*.fmt "$OUT/web2c/" 2>/dev/null || true
+for d in "$KEEP"/engine/*/; do [ -d "$d" ] || continue; mkdir -p "$OUT/web2c/$(basename "$d")" && cp "$d"*.fmt "$OUT/web2c/$(basename "$d")/"; done
+rm -rf "$KEEP"
 
 # --- TeX macro packages -------------------------------------------------------
 cp "$TEXMF"/tex/plain/base/*.tex "$OUT/tex/plain/base/"
@@ -390,11 +398,13 @@ if [ -f "$ICUDAT" ]; then mkdir -p "$OUT/icu" && cp "$ICUDAT" "$OUT/icu/"
 else echo "  warning: no ICU data ($ICUDAT); run scripts/native-xetex.sh, or XeTeX's line breaking will fail" >&2; fi
 
 # --- ls-R database for kpathsea ------------------------------------------------
+# (not web2c/luatex and web2c/luahbtex, the per-engine formats make-formats.mjs writes: they are
+# loaded by path, and left out of ls-R no name lookup finds them -- TEXMFDIST is !! in texmf.cnf)
 (cd "$OUT" && {
   echo "% ls-R -- filename database for kpathsea; do not change this line."
-  find . -type d | sort | while read -r d; do
+  find . -type d ! -path './web2c/luatex' ! -path './web2c/luahbtex' | sort | while read -r d; do
     echo; echo "$d:"
-    ls -1 "$d"
+    if [ "$d" = ./web2c ]; then ls -1 "$d" | grep -vx -e luatex -e luahbtex || true; else ls -1 "$d"; fi
   done
 } > ls-R)
 echo "==> $(find "$OUT" -type f | wc -l | tr -d ' ') files, $(du -sh "$OUT" | cut -f1)"
