@@ -155,15 +155,88 @@ static void record_open(mpwasm_ctx *c, const char *name, int ftype, const char *
   mpwasm_sb_puts(&c->opened, "}");
 }
 
+/* kpathsea_expand(NAME) (texk/kpathsea/expand.c: variables, then a leading
+ * tilde), as it comes out for mplib.wasm, which has no kpathsea variables, no
+ * environment and no passwd database: is the expansion absolute?
+ *   - $VAR stays as it is (variable.c keeps "$VAR" when VAR has no value);
+ *   - ${VAR} becomes nothing (an unset ${VAR} expands to nothing; with no
+ *     closing brace, kpathsea drops the rest of the name);
+ *   - $<other> stays as it is;
+ *   - then (tilde.c) after an optional leading "!!": a bare ~ or ~/... is the
+ *     home directory, which is absolute; ~user is "." for an unknown user;
+ *   - absolute means starting with '/' (kpathsea_absolute_p, relative_ok false).
+ * Where mpost knows more (HOME, texmf.cnf's variables, real users), it refuses a
+ * few more names: "$HOME.txt", "${HOME}x.txt", "~root/x". This module writes
+ * those under their literal, relative names in its working directory, as the
+ * released mplib.wasm did; it refuses every name that mpost refuses for want
+ * of a value (${x}/y) and accepts every name mpost accepts. */
+static int mpwasm_expands_absolute(const char *fname) {
+  size_t n = strlen(fname);
+  char *e = xmalloc(n + 1), *p;
+  const char *s;
+  size_t k = 0;
+  int abs;
+  for (s = fname; *s; s++) {
+    if (*s != '$') { e[k++] = *s; continue; }
+    if (s[1] == '{') {                                  /* ${VAR}: nothing */
+      const char *end = strchr(s + 2, '}');
+      if (!end) break;                                  /* no "}": the rest goes */
+      s = end;
+    } else {                                            /* $VAR, $<other>: as is */
+      e[k++] = *s;
+    }
+  }
+  e[k] = 0;
+  p = e;
+  if (p[0] == '!' && p[1] == '!') abs = 0;              /* "!!..." is never absolute */
+  else if (p[0] == '~') abs = (p[1] == 0 || p[1] == '/');   /* ~ and ~/: home; ~user: "." */
+  else abs = (p[0] == '/');
+  free(e);
+  return abs;
+}
+
+/* openout_any = p: may MetaPost write a file of this name? Native mpost asks
+ * kpathsea (mpost.w, mpost_find_file: kpse_out_name_ok on every name opened
+ * for writing), and TeX Live's texmf.cnf, like ours, says openout_any = p.
+ * This is kpathsea_name_ok() of texk/kpathsea/tex-file.c (TL 2025) for that
+ * setting, without the extended check and with neither TEXMFOUTPUT nor
+ * TEXMF_OUTPUT_DIRECTORY set, as it runs for mpost:
+ *   - no dot at the start of a name component (.rhosts, .ssh/x, ..x), except
+ *     the components "." and ".." themselves;
+ *   - no name whose expansion is absolute (mpwasm_expands_absolute);
+ *   - no "../" at the start and no "/../" anywhere.
+ * The name opened is the name as written, here as in mpost; the expansion
+ * only decides the refusal. A refused name makes find_file return NULL, as
+ * mpost's does, so mplib reports "! I can't write on file `NAME'." and, in
+ * nonstop mode, stops the job: the same transcript as mpost's.
+ * scripts/golden-mp-write.mjs compares the two on the same names. Reading is
+ * unchanged (openin_any = a). */
+static int mpwasm_out_name_ok(const char *fname) {
+  const char *q, *qq = fname, *dotpair;
+  while ((q = strchr(qq, '.'))) {                       /* at each dot */
+    if ((q == fname || q[-1] == '/')                    /* start of a component */
+        && q[1] != '/'                                  /* ok: "./" */
+        && !(q[1] == '.' && q[2] == '/'))               /* ok: "../" (refused below) */
+      return 0;
+    qq = q + 1;
+  }
+  if (mpwasm_expands_absolute(fname)) return 0;
+  if (fname[0] == '.' && fname[1] == '.' && fname[2] == '/') return 0;
+  for (dotpair = strstr(fname, ".."); dotpair; dotpair = strstr(dotpair + 2, ".."))
+    if (dotpair[2] == '/' && dotpair > fname && dotpair[-1] == '/') return 0;
+  return 1;
+}
+
 /* CONTRACT (docs/04 §4): return a malloc()ed path or NULL; writing never
- * searches; an already-resolved path must be accepted as is. */
+ * searches; an already-resolved path must be accepted as is. A name that
+ * openout_any = p refuses is NULL (mpwasm_out_name_ok). */
 static char *mpwasm_find_file(MP mp, const char *fname, const char *fmode, int ftype) {
   mpwasm_ctx *c = (mpwasm_ctx *) mp_userdata(mp);
   int t = ftype < 0 ? 0 : (ftype >= mp_filetype_text ? mp_filetype_text : ftype);
   const char *ext = default_ext(t);
   char *r = NULL;
   int i;
-  if (fmode[0] != 'r') return xstrdup(fname);
+  if (fmode[0] != 'r') return mpwasm_out_name_ok(fname) ? xstrdup(fname) : NULL;
   r = try_name(NULL, fname, ext);
   if (!r) {
     for (i = 0; i < c->alias_names.n && !r; i++)

@@ -432,6 +432,42 @@ tikz-3dplot, restyled demo pages, and the 0.3.0 release. The demos are live at
 from TeX Live 2025's final packages. Releases: v0.1.0 (2026-09-13), v0.2.0
 (09-16), v0.2.1 (09-17), **v0.3.0 (09-28)**.
 
+## MetaPost writes follow `openout_any = p` (branch `path-mp-write`, 2026-12-17: local, not pushed)
+
+A path probe (2026-12-17) found that a MetaPost **document** could write
+anywhere the module's file system reaches: `write "x" to "/texmf/web2c/texmf.cnf"`
+overwrote that file (4,712 B to 12 B, on a scratch copy) when the host mounted a
+real directory as `texmfDir` (Node; the CLI's `--texmf`). Native mpost refuses
+such names: it asks kpathsea (`kpse_out_name_ok`), and `openout_any = p`. Since
+0.1 our `find_file` returned every name opened for writing as it was.
+
+- `src/c/mpwasm_api.c` `mpwasm_out_name_ok`: kpathsea's `kpathsea_name_ok`
+  (texk/kpathsea/tex-file.c, TL 2025) for `p`, as mpost runs it (no extended
+  check, no TEXMFOUTPUT). Refused: names whose kpathsea expansion is absolute,
+  `../` and `/../`, components starting with a dot. kpathsea decides on the
+  expansion but opens the name as written; mplib.wasm has no variables and no
+  users (`mpwasm_expands_absolute`: `$x` stays, `${x}` goes, `~` and `~/` are
+  the home directory, `~user` is `.`). Then mplib's own code says `! I can't
+  write on file` and stops the job in nonstop mode, as mpost does. Reading is
+  unchanged (`openin_any = a`).
+- Gate `scripts/golden-mp-write.mjs` (`npm run test:golden:mp-write`): 21 names
+  against TeX Live's mpost (written or refused, and the transcript's `!` and
+  `***` lines), plus the texmfDir row on a scratch clone of build/texmf. Every
+  name mpost writes, mplib.wasm writes (`$x.txt`, `$x/y.txt`, `~nosuchuser.txt`,
+  `!!/bang.txt` among them). Known differences, one way only: mpost refuses
+  `$HOME.txt`, `${HOME}x.txt`, `$HOME/x` and `~root/x` because HOME and root
+  expand to absolute paths; mplib.wasm writes them under their literal names in
+  its working directory, as the released one did. The released mplib.wasm fails
+  the gate (the texmf.cnf clobbered among the failures); `--mplib=DIR` runs that
+  mutant.
+- Not new, not changed: mplib.wasm's `job.log` artifact starts only where a job
+  stops, so the gate compares mpost's job.log with `run().log` (the terminal,
+  which carries mplib.wasm's whole transcript).
+- Every MetaPost, TikZ and PDF golden is byte-identical (`--check`).
+- mplib.wasm, built with the main checkout's paths (as 1c56b1ed… was): f8962e0a…
+  (1,227,779 B; +383 B of code, the same strings); mplib.mjs unchanged
+  (f7aa2275…).
+
 ## What happened in session 3 (2026-09-13)
 
 1. **Residual memory leak fixed** (patch 0012): TFM dimension nodes, the

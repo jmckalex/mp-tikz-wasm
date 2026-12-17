@@ -51,6 +51,7 @@
     "build:dvips": "./scripts/build-dvips-wasm.sh",
     "build:standalone": "node scripts/build-standalone.mjs",
     "test:golden:tikz": "node scripts/golden-tikz.mjs",
+    "test:golden:mp-write": "node scripts/golden-mp-write.mjs",
     "test:golden:pdf": "node scripts/golden-pdf.mjs",
     "test:golden:xetex": "node scripts/golden-xetex.mjs",
     "test:golden:dvips": "node scripts/golden-dvips.mjs",

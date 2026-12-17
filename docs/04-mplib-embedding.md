@@ -145,7 +145,19 @@ char *find_file(MP mp, const char *fname, const char *fmode, int ftype);
 ```
 
 * Return a **`malloc`ed** absolute path, or `NULL` if not found.
-* For `fmode[0] != 'r'` (writing) return a path even if nothing exists there.
+* For `fmode[0] != 'r'` (writing) return a path even if nothing exists there,
+  **unless `openout_any = p` refuses the name**: then `NULL`, as native mpost's
+  `find_file` does (`kpse_out_name_ok`). Refused: a name whose kpathsea
+  expansion is absolute (`/x`, `~/x`, `${x}/y` with `x` unset; mplib.wasm has
+  no variables and no users, so `$x` stays as written and `~user` is `.`),
+  `../` at the start or `/../` anywhere, and a name component starting with a
+  dot (`.hidden`, `sub/.x`, `..x`). The file opened is the name as written. mplib then reports `! I can't write on file` and, in
+  nonstop mode, stops the job, exactly as mpost does. Without this a document's
+  `write ... to "/texmf/web2c/texmf.cnf"` overwrote that file in a host
+  directory mounted as `texmfDir`. `mpwasm_out_name_ok` in
+  `src/c/mpwasm_api.c`; gate: `scripts/golden-mp-write.mjs` (`npm run
+  test:golden:mp-write`), name by name against TeX Live's mpost. Reading is
+  unrestricted (`openin_any = a`), as in TeX Live.
 * **Handle already-absolute paths.** Some call sites pass a path that a previous
   `find_file` already resolved. Probe `fname` itself before searching. (Observed
   during scoping: without this, `plain.mp` resolved, then failed on the second
