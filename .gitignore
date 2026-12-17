@@ -23,6 +23,8 @@
 /vendor/texlive-source/
 /vendor/native-build/
 /vendor/native-xetex/
+# Metafont's native pass (scripts/native-metafont.sh)
+/vendor/native-metafont/
 /vendor/native-install-xetex/
 # XeTeX's libraries from outside TeX Live (scripts/extract-xetex-vendor.sh)
 /vendor/fontconfig-*/
