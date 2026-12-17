@@ -29,5 +29,13 @@ extra expat-2.11.0.tar.xz             61e7614b602201c28a189dafee78f5bceaee192bbd
 #   texk/web2c/cwebdir    ctangle (built natively)
 #   texk/kpathsea         kpathsea 6.4.1 (tex.wasm only)
 #   texk/web2c/triptrap   mptrap conformance data
+#   texk/web2c mf.web, mf.ch, mf-binpool.ch, mfextra.c, window/trap.c, lib/
+#                         Metafont 2.71828182 (mf-nowin) -> mf.wasm
+#   texk/web2c gftopk.web, gftopk.ch
+#                         GFtoPK 2.4                    -> gftopk.wasm
+#     (unmodified; scripts/native-metafont.sh, scripts/build-mf-wasm.sh). The
+#     Metafont kit (dist/metafont/: mf.ini, plain.mf, modes.mf, cp227.tcx) is not
+#     in the source tarball: scripts/make-mf-base.mjs takes it from TeX Live 2025's
+#     texmf-dist and checks each file's sha256 against the pins in that script.
 #
 # Toolchain pins (see .emsdk-version): Emscripten 6.0.9, Node >= 20, TeX Live 2025 as oracle.

@@ -51,6 +51,7 @@ interface MetaPostOptions {
   ghostscript?: boolean;              // PostScript through Ghostscript; default: the 'ghostscript' bundle is in `bundles` (§4.3)
   ghostscriptBaseUrl?: string;        // where gs.mjs and gs.wasm are; default `ghostscript/` beside index.js
   ghostscriptPdfBaseUrl?: string;     // ps2pdf()'s Ghostscript, with pdfwrite; default `ghostscript-pdf/` beside index.js (§4.6)
+  metafontBaseUrl?: string;           // the Metafont kit (mf.base and its sources); default `metafont/` beside index.js (§4.7)
 
   numberSystem?: 'scaled' | 'double' | 'decimal' | 'binary' | 'interval';
   tex?: 'none' | 'plain' | 'etex' | 'latex' | 'auto';
@@ -630,6 +631,110 @@ the script's path in Node) and fixed values, and Ghostscript would read
 variable, length and all (`LANG` `C.UTF-8` or `zh_Hant_TW.UTF-8`, a 4 KB variable
 more), through `modules.ghostscriptPdf`, and requires the same bytes. So
 `ps2pdf()` sets no environment of its own.
+
+### 4.7 Metafont and GFtoPK: bitmap fonts from Metafont sources
+
+`metafont()`, `gftopk()` and `makePk()` run Metafont (`mf.wasm`: TeX Live 2025's
+`mf-nowin`, 2.71828182, with no online display) and GFtoPK 2.4 (`gftopk.wasm`),
+built from the pinned TeX Live source by `npm run build:mf`
+(`scripts/native-metafont.sh`, `scripts/build-mf-wasm.sh`,
+`scripts/make-mf-base.mjs`). They are for fonts that exist only as Metafont
+sources (`bbm10` of the `bbm` package, `eiadcr10`), which a TeX installation
+makes with `mktexpk` when a driver asks for them: here there is no process to
+run, so the host asks. Each call is a fresh module.
+
+```js
+const files = { 'cmr10.mf': …, 'cmbase.mf': …, 'roman.mf': … };   // the font's sources (or in the texmf tree)
+const r = await mp.makePk({ font: 'cmr10', mode: 'ljfour', dpi: 657, bdpi: 600, files });
+// r.pk (cmr10.657pk), r.gf (cmr10.657gf), r.tfm (cmr10.tfm), r.log (the transcript),
+// r.command: ['\\mode:=ljfour;', 'mag:=1+57/600;', 'nonstopmode;', 'input', 'cmr10']
+const m = await mp.metafont({ args: ['\\mode:=cx;', 'mag:=1;', 'nonstopmode;', 'input', 'cmr10'], files });
+// m.outputs: { 'cmr10.300gf': …, 'cmr10.tfm': …, 'cmr10.log': … }
+const k = await mp.gftopk({ gf: m.outputs['cmr10.300gf'], gfName: 'cmr10.300gf' });   // k.pk, k.pkName 'cmr10.300pk'
+```
+
+`makePk()` does what TeX Live's `mktexpk --mfmode MODE --bdpi BDPI --mag MAG
+--dpi DPI FONT` does, with the same arithmetic (`src/ts/metafont.ts`). The mode
+is checked against `bdpi` by Metafont itself, and replaced by mktexpk's guess
+from `bdpi` when it does not match (`ljfour` for 600, `cx` for 300; a warning
+says so). `mag` defaults to the one kpathsea passes mktexpk, always the quotient
+form (`1+0/600`, `1+57/600`, `1+120/600`). Metafont then runs with `\mode:=MODE;
+mag:=MAG; nonstopmode; input FONT`, and `gftopk ./FONT.DPIgf FONT.DPIpk` follows.
+The errors after which mktexpk keeps the font (strange paths, `bad pos`,
+`angle(0,0)`) give status `'warning'`; any other error gives `'error'`, as
+mktexpk fails then. `dpi` is mktexpk's `--dpi`, already a true magstep where one
+is meant; `kpseMagstepFix(dpi, bdpi)`, exported with `maketexMag`, `guessMode`,
+`mfCommand`, `mfEnv` and `MF_BASE_ARGS`, rounds as kpathsea does (657 for magstep
+0.5 at 600), for hosts that run the modules themselves.
+
+Files: the working directory first (`files`, which stay on the instance until
+`removeFiles`, as for every tool), then the texmf tree's `metafont/` and
+`fonts/source/` (through its `ls-R`, as for every engine; no bundle has font
+sources). Metafont reads nothing outside the module and writes only in its
+working directory: `-output-directory`, and a `-jobname` with a directory, are
+refused, because the transcript and the fonts would otherwise go where they say,
+also into a `texmfDir` mounted from the host. kpathsea runs no `mktexmf`
+(`MKTEX* = 0`, and the modules import nothing that could start a process). The
+terminal is empty: a run that waits for input stops with "End of file on the
+terminal".
+
+**The base.** Every run loads `mf.base`, plain Metafont with `modes.mf`, dumped as
+TeX Live's fmtutil dumps it (`mf-nowin -ini -jobname=mf -progname=mf
+-translate-file=cp227.tcx mf.ini`, at the fixed date). `base: 'auto'` (default)
+takes the prebuilt one from the Metafont kit, `metafont/` beside `index.js`
+(`metafontBaseUrl`), and dumps one on first use if there is none.
+`'prebuilt'` and `'dump'` choose; a `Uint8Array` is a base of the host's;
+`'none'` is for INIMF runs (`-ini`, which load none anyway). The kit holds the
+base and its sources, `mf.ini`, `plain.mf`, `modes.mf` and `cp227.tcx`, pinned by
+sha256. The dump writes the first three into its working directory, so that
+their names, which Metafont keeps in the base, are the bare ones. It finds the
+translation file where WEB2C points, through the host: a kit without
+`cp227.tcx` makes the dump an error, not a base without its translation table.
+Both bases are the same file (156,480 bytes); the dump takes 8-22 ms, once per
+instance. `main_memory` is TeX Live's 5,000,000 words on every run: the base records
+the size it was dumped at, so a dump at another size is another file (it still
+loads).
+
+**The date.** The GF file's comment ("METAFONT output 2025.01.01:0000"), which
+gftopk copies into the PK file, and the transcript have the time Metafont sees:
+`date` as for `latex()` (`'fixed'`, the default, 2025-01-01T00:00:00Z; `'now'`;
+an instant), through SOURCE_DATE_EPOCH and FORCE_SOURCE_DATE.
+
+| Method | Options | Result |
+|---|---|---|
+| `metafont(o)` | `args` (mf's command line after the program name, a word per element), `files`, `base` (`'auto'`, `'prebuilt'`, `'dump'`, `'none'`, or a base's bytes), `date` | `{ status, exitCode, outputs, log, diagnostics, stats }`: `outputs` has what mf wrote, by name (the GF, the TFM, the transcript; `mf.base` after `-ini`) |
+| `gftopk(o)` | `gf` (bytes), `gfName` (`cmr10.600gf`, which says the resolution), `pkName` (default the GF's with `pk`), `args` | `{ status, exitCode, pk, pkName, log, diagnostics, stats }` |
+| `makePk(o)` | `font`, `mode` (omitted: guessed from `bdpi`), `dpi`, `bdpi`, `mag` (default kpathsea's), `files`, `base`, `date` | `{ status, font, mode, dpi, mag, command, gfName, gf, pkName, pk, tfm, log, gftopkLog, diagnostics, stats }` |
+
+**The gate**, `npm run test:golden:mf` (`scripts/golden-mf.mjs`; TeX Live 2025 on
+PATH, and `scripts/native-metafont.sh` built), 102 checks, one skipped: cmr10,
+bbm10 and eiadcr10 in `ljfour` at 600, 657 and 720 dpi (magsteps 0, 0.5 and 1),
+cmr10 in `cx` at 300 and bbm10 in `cx` at 360. For each, the GF, TFM and PK of
+TeX Live's own `mf-nowin` and `gftopk`, of the same programs built natively from
+the pinned source, of `makePk()` with the prebuilt base and of `makePk()` with a
+base it dumped, and of TeX Live's `mktexpk` with the same arguments (its PK,
+under the same name), are the same bytes; the transcript is the pinned native
+one's, and TeX Live's but for its file paths. All runs, native and wasm, have
+SOURCE_DATE_EPOCH and FORCE_SOURCE_DATE=1. TeX Live's dvips, asked for the 9
+fonts at `-mode ljfour -D 600` and the 2 at `-mode cx -D 300` with `MKTEXPK`
+on, runs mktexpk through kpathsea with exactly `makePk()`'s arguments
+(`--mfmode ljfour --bdpi 600 --mag 1+57/600 --dpi 657 bbm10`, …), and the PK it
+makes is `makePk()`'s; the one skip is cmr10 at 600 dpi, for which TeX Live
+ships a PK, so kpathsea makes none. The bases: a fresh wasm dump, the prebuilt
+`mf.base`, the pinned native mf's dump and TeX Live's dump from the same files
+are one file; TeX Live's own (fmtutil's) differs only by the file paths kept in
+its string pool, and the fonts made with it are the same. Another epoch changes
+the GF and PK (their comment), on both sides alike, and not the TFM. Mutants that
+must fail: another mode at the same resolution (canonex), another magstep,
+601 dpi, a base dumped with another `blacker`, a damaged base. The mktexpk and
+dvips runs write in `build/golden-mf/` only (`TEXMFVAR` and `MT_DESTROOT` there).
+`test/e2e/metafont.test.ts` checks the isolation: a fresh module per call,
+nothing read or written outside it, a `texmfDir` left as it was, no mktexmf, an
+empty terminal, and a kit without `cp227.tcx`.
+
+Speed (Node, M4 Max, under load): `makePk()` 31-42 ms a font with the prebuilt
+base (Metafont 23-34 ms, gftopk 6-9 ms), 70 ms for the first call (the module's
+compile); the dump adds 8-22 ms to an instance's first call.
 
 ## 5. The CLI
 

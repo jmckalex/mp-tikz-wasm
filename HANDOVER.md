@@ -409,6 +409,89 @@ it to 25 ms with the same PDF content but a different `%%Invocation` comment, so
 it is not used (a decision for whoever owns the PDF bytes). Not
 done: CI, a release.
 
+## Metafont and GFtoPK (branch `metafont`, 2026-12-17: committed locally, not pushed, not released)
+
+Asked for by TeXforge, through the coordinator: Metafont and gftopk as wasm, so
+that a host can make the PK fonts that TeX Live's `mktexpk` makes (bbm10,
+eiadcr10 and other fonts that exist only as Metafont sources), byte for byte.
+Route B again: `scripts/native-metafont.sh` configures the pinned TeX Live
+source in a fresh `vendor/native-metafont` (`--enable-mf-nowin --without-x`) and
+builds `mf-nowin` and `gftopk` (tangle, convert, `mf-pool.c`, the configured
+headers, and a native pair to compare with); `scripts/build-mf-wasm.sh` compiles
+them with emcc into `dist/mf.{mjs,wasm}` (`createMf`, 498,137 bytes) and
+`dist/gftopk.{mjs,wasm}` (`createGftopk`, 98,697 bytes), both reproducible:
+`mfextra.c` with MFNOWIN, `window/trap.c` (the only display entry), web2c's
+`lib/`, kpathsea, and `src/c/nosystem.c` and `src/c/nopopen.c` (check-nosystem
+passes). No change file or patch of ours: the sources are TeX Live's, unmodified.
+`scripts/make-mf-base.mjs` writes the Metafont kit, `dist/metafont/`: `mf.base`
+(156,480 bytes) and the files it is dumped from, `mf.ini`, `plain.mf`, `modes.mf`
+(TeX Live 2025's) and `cp227.tcx`, each checked against a sha256 pinned in the
+script. `npm run build:mf` runs the three; it is not in `npm run build`.
+
+API (docs/08 §4.7): `metafont({ args, files?, base?, date? })`, `gftopk({ gf,
+gfName?, pkName?, args? })` and `makePk({ font, mode?, dpi, bdpi, mag?, files?,
+base?, date? })`, which is `mktexpk --mfmode M --bdpi B --mag MAG --dpi D F`:
+its mode check (a mode whose resolution is not bdpi is dropped for its guess),
+kpathsea's `--mag` (`1+57/600` for 657), `\mode:=M; mag:=MAG; nonstopmode;
+input F`, its three accepted errors, then `gftopk ./F.Dgf F.Dpk`. The
+arithmetic is exported (`kpseMagstep`, `kpseMagstepFix`, `maketexMag`,
+`guessMode`, `mfCommand`, `mfEnv`, `MF_BASE_ARGS`). Each call is a fresh module
+with an empty terminal (`noStdin` in `runTex`: Emscripten's `FS.init` with no
+input, so neither Node's stdin nor a browser's `prompt()` is read); files come
+from `files` and the texmf tree through the host (no bundle has font sources;
+TeXforge mounts its tree); `MKTEX* = 0`; `-output-directory` and a `-jobname`
+with a directory are refused, because Metafont would write its transcript and
+fonts there, and `openout_any` does not cover them.
+
+**The base**: TeX Live's fmtutil line (`mf-nowin -ini -jobname=mf -progname=mf
+-translate-file=cp227.tcx mf.ini`) at the fixed date, `main_memory` 5,000,000 on
+every run (TeX Live's; the base records it, so a dump at another size is
+another file). `base: 'auto'` (default)
+takes the kit's `mf.base`, else dumps one on the instance's first use (8-22 ms)
+and keeps it; `'prebuilt'` and `'dump'` choose. Both give the same base and the
+same fonts. The dump finds `cp227.tcx` through the host, where WEB2C points;
+texmfmp.c only warns when it is missing, so the API makes that an error (tested:
+no base is dumped without it). Which one TeXforge uses is Clew-boss's call; the
+prebuilt base costs 156,480 bytes in the kit, the dump 8-22 ms once.
+
+The gate, `npm run test:golden:mf` (`scripts/golden-mf.mjs`, needs TeX Live 2025
+on PATH and the native pass), **102 passed, 0 failed, 1 skipped**: GF, TFM and
+PK for cmr10, bbm10 and eiadcr10 in `ljfour` at 600, 657 and 720 dpi, cmr10 in
+`cx` at 300 and bbm10 in `cx` at 360, byte-identical across TeX Live's mf-nowin
+and gftopk, the pinned native pair, `makePk()` with the prebuilt base,
+`makePk()` with a dumped one, and TeX Live's `mktexpk` (scratch `TEXMFVAR` and
+`MT_DESTROOT` under `build/golden-mf/`); transcripts equal to the native ones.
+TeX Live's dvips with `MKTEXPK` on calls mktexpk through kpathsea with exactly
+`makePk()`'s arguments, and its PKs are `makePk()`'s; the skip is cmr10 at 600,
+for which TeX Live ships a PK, so kpathsea makes none. Bases: the wasm dump, the
+kit's, the pinned native's and TeX Live's from the same files are one file
+(`39f114ff…`); fmtutil's own (`d2d4eecf…`, 156,816 bytes) keeps TeX Live's file
+paths in its string pool (2241 strings against 2238) and makes the same fonts.
+SOURCE_DATE_EPOCH and FORCE_SOURCE_DATE=1 on every run; another epoch changes GF
+and PK alike on both sides. Mutants caught: canonex for ljfour, magstep 1 for
+0.5, 601 dpi, a base dumped with `blacker .6`, a damaged base (`blacker .3`
+changes no pixel of cmr10, so it is not the stale-base mutant). No version gap:
+the pinned source and TeX Live 2025 are both Metafont 2.71828182 and GFtoPK 2.4.
+`test/e2e/metafont.test.ts` covers isolation (fresh module per call, no host
+reads or writes, a mounted `texmfDir` left as it was, no mktexmf, the empty
+terminal, a kit without `cp227.tcx`); `test/unit/metafont.test.ts` the
+arithmetic.
+
+Under Node 23 the gate hung twice with an empty event loop while a module
+compiled (main thread in `DrainTasks`, a background compile waiting for it to
+collect garbage); a timer keeps the loop alive in the gate. The API's callers
+have their own event loop; if a host sees the same, that is the cause.
+
+Licences (NOTICE.md): `mf.web` is Knuth's (unlimited copying of the unmodified
+file; changes go in change files), `gftopk.web` Rokicki's (METAFONTware, TeX
+Live's terms), web2c's change files, `lib/` and the kit's `mf.ini`, `modes.mf`
+and `cp227.tcx` public domain or "not copyrighted", `plain.mf` Knuth's (keep it
+unchanged under its name), kpathsea LGPL-2.1-or-later. Speed (Node, M4 Max,
+under load): `makePk()` 31-42 ms a font (Metafont 23-34, gftopk 6-9), 70 ms for
+the first. Font sources in the gate (from TeX Live, not bundled): cmr10 14
+files, 190,114 bytes; bbm10 7 files, 140,424; eiadcr10 13 files, 144,182. Not
+done: CI, a bundle with font sources, a release.
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40
