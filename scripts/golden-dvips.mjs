@@ -8,6 +8,13 @@
 //   oracle: TeX Live 2025's dvips (2025.1), same arguments, same environment.
 //
 // Gate 1 (PostScript): the two are equal byte for byte, for the whole document.
+// Gate 1b (API mode): dvips(), as a host calls it (dist/index.js, the default bundles plus
+//         `ghostscript`, which has config.ps and the .pro headers), on the same DVI, equals
+//         TeX Live's dvips's PostScript apart from the %DVIPSCommandLine comment (argv[0] is
+//         /bin/dvips there). Two exceptions, named in the output: API_WHITESPACE (compared
+//         ignoring whitespace: every run of it as one space, and none next to { or }; why
+//         below) and API_SKIP (fonts no bundle has; the gate checks that dvips() still
+//         reports them missing).
 //
 // The PDF steps run Ghostscript with ps2pdf's arguments, plus, in the reproducible mode that
 // dvips()'s ps2pdf() uses, -dOmitInfoDate -dOmitID -dOmitXMP and every font embedded
@@ -141,6 +148,29 @@ async function wasmGs() {
 }
 async function wasmFresh() { wasm.fresh?.dispose(); return (wasm.fresh = await wasm.create()); }
 
+// ---- dvips() through the bundles (gate 1b) ------------------------------------------------
+// Case 01's Times comes from TeX Live's psfonts.map, which updmap writes with spaces inside the
+// quotes (" TeXBase1Encoding ReEncodeFont "), and the bundle's psfonts.map, concatenated from the
+// source maps (build-texmf.sh), without them ("TeXBase1Encoding ReEncodeFont"). dvips copies that
+// string into the PostScript as { TeXBase1Encoding ReEncodeFont } or {TeXBase1Encoding
+// ReEncodeFont} and wraps its lines by length, so the lines also break in other places. So
+// case 01 is compared ignoring whitespace (runs of it as one space, none next to a brace),
+// which PostScript ignores there too. The bundle's map is left as it is: it ships in an existing
+// bundle, and dvisvgm reads the maps too.
+const API_WHITESPACE = {
+  '01-type1-fonts': 'TeX Live\'s psfonts.map (updmap) has " TeXBase1Encoding ReEncodeFont " and the bundle\'s "TeXBase1Encoding ReEncodeFont", so dvips writes {TeXBase1Encoding ReEncodeFont} without the spaces and wraps the lines differently',
+};
+const API_SKIP = {
+  '06-pages': { reason: 'T1-encoded Computer Modern (ecrm1000) needs cm-super, which no bundle has', missing: 'ecrm1000' },
+};
+let apiMp = null;
+async function api() {
+  if (apiMp) return apiMp;
+  const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
+  return (apiMp = await MetaPost.create({ bundles: [...DEFAULT_BUNDLES, 'ghostscript'], logLevel: 'silent' }));
+}
+const withoutCommandLine = (b) => Buffer.from(b).toString('latin1').replace(/^%DVIPSCommandLine:.*\n(?:%\+.*\n)*/m, '');
+
 // ---- the cases --------------------------------------------------------------------------
 const files = fs.readdirSync(CASES).filter((f) => f.endsWith('.tex') && (!only.length || only.some((o) => f.includes(o)))).sort();
 const assets = fs.readdirSync(CASES).filter((f) => !f.endsWith('.tex'));
@@ -167,6 +197,24 @@ for (const file of files) {
   fs.renameSync(path.join(dir, 'doc.ps'), path.join(dir, 'wasm.ps'));
   check(tl.code === 0 && wa.code === 0, `dvips exit: TeX Live ${tl.code}, wasm ${wa.code}`);
   check(same(read(path.join(dir, 'tl.ps')), read(path.join(dir, 'wasm.ps'))), 'gate 1: PostScript differs from TeX Live dvips');
+
+  // gate 1b: dvips() through the bundles
+  const ar = await (await api()).dvips({ dvi, files: Object.fromEntries(assets.map((a) => [a, fs.readFileSync(path.join(CASES, a))])) });
+  let apiSays;
+  if (API_SKIP[name]) {
+    const { reason, missing } = API_SKIP[name];
+    check(ar.status === 'error' && ar.diagnostics.some((d) => d.message.includes(missing)), `gate 1b: skipped because ${reason}, but dvips() no longer reports ${missing} missing (status ${ar.status}): the skip is out of date`);
+    apiSays = `skipped (${reason})`;
+  } else {
+    check(ar.status === 'ok' && !!ar.ps, `gate 1b: dvips() status ${ar.status}: ${ar.diagnostics.map((d) => d.message).join('; ')}`);
+    let a = ar.ps ? withoutCommandLine(ar.ps) : '', t = withoutCommandLine(read(path.join(dir, 'tl.ps')));
+    check(a.length < Buffer.from(ar.ps ?? []).length && t.length < read(path.join(dir, 'tl.ps')).length, 'gate 1b: no %DVIPSCommandLine comment to leave out');
+    const ws = API_WHITESPACE[name];
+    const squeeze = (x) => x.replace(/\s+/g, ' ').replace(/ ?([{}]) ?/g, '$1');
+    if (ws) { a = squeeze(a); t = squeeze(t); }
+    check(a === t, `gate 1b: dvips() through the bundles differs from TeX Live's dvips (${ws ? 'ignoring whitespace and' : 'ignoring only'} %DVIPSCommandLine)`);
+    apiSays = ws ? `equal ignoring whitespace (${ws})` : 'equal but for %DVIPSCommandLine';
+  }
 
   // gate 2: wasm dvips + Ghostscript 10.08.0 (stand-in) against TeX Live dvips + Homebrew's Ghostscript 10.07.0
   const P = (f) => path.join(dir, f);
@@ -277,9 +325,9 @@ for (const file of files) {
   }
 
   if (fails.length) { failed++; console.log(`FAIL ${name}\n  ${fails.join('\n  ')}`); }
-  else { passed++; console.log(`ok   ${name} (${n} page${n === 1 ? '' : 's'}; PostScript ${read(P('wasm.ps')).length} bytes; reproducible PDF: ${metaText(meta)})`); }
+  else { passed++; console.log(`ok   ${name} (${n} page${n === 1 ? '' : 's'}; PostScript ${read(P('wasm.ps')).length} bytes; reproducible PDF: ${metaText(meta)})\n     dvips() through the bundles: ${apiSays}`); }
 }
-wasm.warm?.dispose(); wasm.fresh?.dispose();
+wasm.warm?.dispose(); wasm.fresh?.dispose(); apiMp?.dispose();
 
 for (const n of note) console.log(`links: ${n}`);
 if (wasm.skip) console.log(`gate 5 (wasm Ghostscript, gs.wasm -> PDF): skipped: ${wasm.skip}; the PDF gates above ran on the ${STAND_IN}`);
