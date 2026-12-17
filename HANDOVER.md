@@ -301,6 +301,18 @@ caches still miss. test/e2e/xetex.test.ts counts what xetex.wasm opens and
 writes (no cache written in the second run, under 1/8 of the fonts opened)
 and checks each directory's time before and after it is listed.
 
+`mp.preload([...])` with a bundle not named at create() did nothing, from
+11319ae until this fix (Clew-boss found it; nothing live called it):
+BundleSet kept the index, ls-R and directory times it had worked out at the
+first install, and MetaPost's tree, installed once at create(), held the old
+index in its lazy directories. A bundle added now resets all of them, and the
+lazy directories look entries up in the current index when they are read.
+test/e2e/preload.test.ts: MetaPost finds a font from a preloaded bundle;
+LuaLaTeX finds fontspec after preload(['opentype']); and fontconfig finds
+Latin Modern Math after preload(['otf-fonts']) although its cache of
+fonts/opentype/public was written before (that directory's time changes with
+its entries).
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40

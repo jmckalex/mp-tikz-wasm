@@ -86,6 +86,9 @@ export class BundleSet {
   }
   private addLoaded(spec: BundleSpec, base: string, manifest: BundleManifest): void {
     this.manifests.push({ spec, manifest, base });
+    // what was worked out from the old set of files goes: a bundle added after the first
+    // install (preload()) was otherwise never seen, by a later run's tree or by MetaPost's own
+    this.indexCache = undefined; this.lsRText = undefined; this.dirTimeCache = undefined; this.negative.clear();
     const blobBase = spec.blobBaseUrl ?? joinUrl(base, 'files');
     for (const [path, info] of Object.entries(manifest.files)) {
       if (this.files.has(path)) continue;      // first bundle wins
@@ -189,21 +192,20 @@ export class BundleSet {
    */
   install(FS: EmscriptenFS, root = TEXMF_ROOT): void {
     mkdirp(FS, root);
-    const index = this.index();
-    const times = this.dirTimes();
-    const fixTime = (path: string, rel: string) => { const t = times(rel); FS.utime?.(path, t, t); };   // dirTimeMs
+    // the index and the times are looked up when a directory is read, not when it was
+    // installed: MetaPost's tree lives as long as the instance and sees bundles added later
+    const fixTime = (path: string, rel: string) => { const t = this.dirTimes()(rel); FS.utime?.(path, t, t); };   // dirTimeMs
     const lazyDir = (dirPath: string, rel: string) => {
       fixTime(dirPath, rel);
       const node = FS.lookupPath(dirPath).node;
       const origOps = node.node_ops;
-      const children = index.dirs.get(rel);
       const materialised = new Set<string>();
       const create = (name: string): boolean => {
         if (materialised.has(name)) return false;
         materialised.add(name);
         const childRel = rel ? `${rel}/${name}` : name;
         const full = `${dirPath}/${name}`;
-        if (index.dirs.has(childRel)) { FS.mkdir(full); fixTime(dirPath, rel); lazyDir(full, childRel); return true; }
+        if (this.index().dirs.has(childRel)) { FS.mkdir(full); fixTime(dirPath, rel); lazyDir(full, childRel); return true; }
         const f = this.files.get(childRel);
         if (!f) return false;
         const data = this.cache.get(childRel);
@@ -214,10 +216,10 @@ export class BundleSet {
       node.node_ops = {
         ...origOps,
         lookup: (parent: any, name: string) => {
-          if (children?.has(name) && create(name)) return FS.lookupNode(parent, name);
+          if (this.index().dirs.get(rel)?.has(name) && create(name)) return FS.lookupNode(parent, name);
           return origOps.lookup(parent, name);
         },
-        readdir: (n: any) => { if (children) for (const name of children) create(name); return origOps.readdir(n); },
+        readdir: (n: any) => { for (const name of this.index().dirs.get(rel) ?? []) create(name); return origOps.readdir(n); },
       };
     };
     lazyDir(root, '');
