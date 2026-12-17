@@ -1136,3 +1136,104 @@ PostScript errors only made it easy to hit.
 non-null `*pinstance` asks Ghostscript to share that "instance": it trapped
 with "memory access out of bounds". The cell is zeroed first now, as dvisvgm's
 own `_inst = nullptr` does natively.
+
+## 18. LuaHBTeX (2026-12-17)
+
+`luahbtex.wasm` is TeX Live's `luahbtex`, the engine of its `lualatex`. It is
+LuaTeX 1.21.0 (dev id 7667) from the pinned source, with HarfBuzz 10.2.0,
+Graphite2 1.3.14 and luaharfbuzz. It sits beside `luatex.wasm`, which is
+unchanged. The route is LuaTeX's (§10):
+
+- **The native build.** `scripts/native-luahbtex.sh` builds TeX Live's
+  `luahbtex` natively in a fresh `vendor/native-luahbtex`. The other native
+  trees' Makefiles name the checkout they were configured in. It records
+  `make luahbtex V=1`.
+- **The record.** It keeps the objects of luahbtex's own libraries:
+  `libluatex`, `libluahbtexspecific`, `libluaharfbuzz`, `libff`, `libluamisc`,
+  `libluasocket`, `libluaffi` and `libunilib`, plus `luahbtex-*.o`. That makes
+  214 commands: luatex's 200, with its four HarfBuzz-specific sources
+  (`luainit`, `luastuff`, `printing`, `utils`, compiled as the `*-hb.c`
+  symlinks make creates), plus the 14 luaharfbuzz files.
+  - A fresh tree also builds web2c's `lib/`, `libmd5`, mplib and the cweb
+    tools. `build-luatex-wasm.sh` compiles those on its own lines, so the
+    record leaves them out.
+  - Of the 200 sources both engines compile, 194 have the same flags. The
+    other six add `-DLUATEX_HARFBUZZ_ENABLED`, and two of those add
+    HarfBuzz's include directory: TeX Live's `luahbtex_CPPFLAGS`.
+- **HarfBuzz and Graphite2.** They are recorded the way `native-xetex.sh`
+  records them: TeX Live's amalgamated `harfbuzz.cc`, and Graphite2's 29
+  files. Their flags are XeTeX's except XeTeX's `-std=gnu++17`, which em++
+  defaults to. The objects are compiled anew for `build/luahbtex`, not taken
+  from `build/xetex`. The sources are identical to the tarball's
+  (`diff -rq` of `libs/harfbuzz`, `libs/graphite2` and
+  `texk/web2c/luatexdir`).
+
+`scripts/build-luahbtex-wasm.sh` is `build-luatex-wasm.sh` plus those sources.
+It writes `build/luahbtex` in `build/luatex`'s layout and
+`dist/luahbtex.{mjs,wasm}` (`createLuaHBTeX`). It differs in three ways:
+
+- **The checkout's path.** `-ffile-prefix-map` maps the checkout, and the tree
+  `build/gen` was tangled in (its `#line` directives name it), to
+  `/mp-tikz-wasm`. So the module has the same bytes wherever it is built:
+  shown by building from a second directory with its own `make tangle`.
+  `luatex.wasm` embeds its checkout's path.
+- **A fixed Lua hash seed.** It is `-Dluai_makeseed()=0U` on `lstate.c` alone,
+  a build define and not a source patch.
+  - Lua 5.3 seeds its string hash from `time(NULL)`, mixed with four
+    addresses. LuaTeX walks Lua tables when it dumps a format, so two dumps of
+    one format differed (HANDOVER loose end 15).
+  - A wasm module's addresses are the same on every run (no randomisation in
+    its linear memory). With the time fixed, the whole seed is fixed, and two
+    dumps of `lualatex.fmt` are byte-identical. The gate checks it, and
+    `--mutant=seed` (relinked without the define) fails that check.
+  - The order a Lua table is walked in is unspecified, so any seed is one
+    TeX Live could have drawn. The gate's PDFs are byte-equal to the native
+    build's, which keeps the clock seed.
+  - `luatex.wasm` keeps the clock seed, so plain `luatex.fmt`, which it dumps,
+    is still not reproducible. The gate checks that this exception still
+    occurs.
+- **`HAVE_LIBFONTCONFIG`.** The native configure finds Homebrew's fontconfig
+  and defines `HAVE_LIBFONTCONFIG` in `w2c/c-auto.h`. Only XeTeX's sources
+  read it. It is written back as undefined, so the header is byte for byte
+  luatex.wasm's.
+
+`patches/luatex/0001` (the DVI rule-slot arity) applies to it as to
+`luatex.wasm`.
+
+**Formats.** `make-formats.mjs` dumps them as `fmtutil.cnf` does, into TeX
+Live's per-engine directories:
+
+- `lualatex.fmt` with luahbtex, from `lualatex.ini`, into
+  `web2c/luahbtex/`;
+- plain `luatex.fmt` with luatex, from `luatex.ini`, into `web2c/luatex/`,
+  for TeXforge.
+
+This tree's `TEXFORMATS` has no `{/$engine,}`, and `ls-R` (from
+`build-texmf.sh` and from `make-formats.mjs`) leaves those directories out, so
+no engine finds either format by name. `latex()` names the format by its
+path. `test/e2e/luahbtex.test.ts` asks every engine, as each of its prognames,
+for both formats by name, and none finds them. `build-texmf.sh`'s keep step
+carries `web2c/<engine>/` through a rebuild. Neither file is in a bundle:
+`build-bundles.mjs` assigns `web2c/` files by name, and the bundles and
+`index.json` rebuild byte-identical with the formats present.
+
+**One output difference from run to run, upstream's.** In a long-lived
+instance, a later `'luahblatex'` run of the Arabic case can give a PDF one
+byte shorter than the first.
+- **What differs.** Two ToUnicode entries swap: Amiri glyphs that a base letter
+  and its presentation form share (U+0641/U+FED1, U+0648/U+FEED) map to the
+  other code point. Glyphs, positions and pages are the same; only text
+  copied out of the PDF differs.
+- **Where it comes from.** It is luaotfload's harf mode
+  (`luaotfload-harf-define.lua`). Its HarfBuzz font cache is used only when the
+  font file's date and size match the cached ones. A font latex() is handed is
+  written to `/work` at each run, so that happens only for runs in the same
+  second. The cached path rebuilds the `unicodes` table from the cache file,
+  and `next` walks it in another order. For a glyph two code points share, the
+  last one walked becomes `tounicode`.
+- **TeX Live does the same.** TeX Live's own `lualatex` (1.22.0) run six times
+  on the case gave the same two PDFs (A A B A B A), with the same swap.
+- **The gate.** Every case runs on a cold cache, which is deterministic, and is
+  byte-equal to the native build's.
+- A fix belongs upstream: sort the walk, or prefer the base letter. It is not
+  done here.

@@ -631,6 +631,76 @@ variable, length and all (`LANG` `C.UTF-8` or `zh_Hant_TW.UTF-8`, a 4 KB variabl
 more), through `modules.ghostscriptPdf`, and requires the same bytes. So
 `ps2pdf()` sets no environment of its own.
 
+### 4.7 LuaHBTeX: engine `'luahblatex'` (opt-in, PDF)
+
+`engine: 'luahblatex'` is TeX Live's own `lualatex`: LuaHBTeX (LuaTeX 1.21.0
+with HarfBuzz 10.2.0, Graphite2 1.3.14 and luaharfbuzz, `luahbtex.wasm`) with
+the `lualatex.fmt` it dumps, in PDF mode. It is what `fontspec`'s
+`Renderer=HarfBuzz` (luaotfload's `mode=harf`) needs, so Arabic, Indic and
+other complex scripts are shaped as on TeX Live. `'lualatex'` stays what it was,
+LuaTeX without HarfBuzz in DVI mode (TeX Live's `dvilualatex`), and there
+`Renderer=HarfBuzz` is quietly node mode, as on TeX Live's `dvilualatex`;
+`'auto'` never picks `'luahblatex'`.
+
+```js
+const mp = await MetaPost.create({ texmfDir: 'build/texmf' });
+const r = await mp.latex(String.raw`\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{Shobhika-Regular.otf}[Renderer=HarfBuzz, Script=Devanagari]
+\begin{document}हिन्दी, धर्म, क्षत्रिय\end{document}`,
+  { engine: 'luahblatex', output: 'pdf', files: { 'Shobhika-Regular.otf': fontBytes } });
+```
+
+- **PDF only.** TeX Live has no DVI-mode LuaHBTeX format (`fmtutil.cnf` builds
+  `dvilualatex` with `luatex`), so SVG or DVI output with `'luahblatex'` is an
+  error that says to use `'lualatex'`.
+- **No bundle yet.** Its format is in no bundle (the owner's decision, with
+  the sizes below): run it with `texmfDir` on a tree that has
+  `web2c/luahbtex/lualatex.fmt` (`scripts/make-formats.mjs` writes it). The
+  format is there, in TeX Live's per-engine layout, and is loaded by its path;
+  no engine finds it by name (`TEXFORMATS` is `web2c/` alone, and `ls-R` leaves
+  the per-engine directories out), so it can never shadow another format.
+  The same holds for `web2c/luatex/luatex.fmt`, plain LuaTeX's (`fmtutil.cnf`:
+  `luatex luatex luatex.ini`), built for TeXforge.
+- **`luahbtex.wasm` is imported on its first use**, like `xetex.wasm`
+  (`modules.luahbtex` replaces it). It is LuaTeX's sandbox with HarfBuzz
+  added: no shell escape, `os.execute`, `io.popen`, `os.exec` and `os.spawn`
+  are nil, as in `luatex.wasm` (`test/e2e/sandbox.test.ts`).
+- Fonts that no bundle has (Amiri, Shobhika, Noto) come in as files, by file
+  name, as above.
+
+`scripts/golden-luahbtex.mjs` (`npm run test:golden:luahbtex`) is the gate.
+Each case's PDF is byte for byte the PDF of LuaHBTeX built natively from the
+same pinned source (`scripts/native-luahbtex.sh`), on the same tree, with a
+format it dumps itself. Its pages and text equal TeX Live's own `lualatex`
+(LuaHBTeX 1.22.0 here). The cases are Latin in node and harf modes, OpenType
+features, Arabic (Amiri), and Devanagari (Shobhika) in both modes, which must
+come out differently. Fonts are copied from TeX Live at run time; a missing
+one is reported as SKIPPED. Also checked: `lualatex.fmt` is dumped as
+`fmtutil.cnf` says, and two dumps are byte-identical. Its mutants must fail:
+`--mutant=nohb` (luatex.wasm in its place), `--mutant=fmt-luatex` (a format
+dumped by luatex.wasm) and `--mutant=seed` (see docs/14 §18).
+
+**Sizes, speed and memory**, against `luatex.wasm` (Node 2026-12-17, Apple
+silicon; each a fresh process; load average about 14 while another build ran):
+
+- `luahbtex.wasm` is 5,266,022 bytes: 1,789,982 gzipped (`-9`), 1,361,734 with
+  brotli (`-q 11`). `luatex.wasm` is 4,406,432, 1,497,837 and 1,131,918. The
+  glue (`.mjs`) is 111,532 bytes.
+- `lualatex.fmt` is 6,526,411 bytes; `dvilualatex.fmt` is 6,528,305 (LuaTeX
+  compresses its formats itself). Plain `luatex.fmt` is 1,250,857.
+- A Latin Modern document (`test/golden/luahbtex/latin-node.tex`, a page of
+  text, kerning, ligatures and maths) took 643–647 ms on its first run in a
+  process with `'luahblatex'`, and 628–634 ms with `'lualatex'` (PDF output).
+  Warm runs took 438–454 and 428–477 ms. A new module costs 7–9 ms
+  (`luatex.wasm`: 5–7).
+- The Devanagari case took 601 ms cold and 413–442 ms warm in HarfBuzz mode.
+  The Arabic case took 656 ms cold and 432–516 ms warm.
+- The wasm heap stays at its initial 128 MiB for all three on LuaHBTeX. On
+  LuaTeX, node-mode Devanagari grew it to 154 MiB on the first run. The
+  process's peak RSS, Node included, was 466–509 MiB for `'luahblatex'` and
+  447–497 MiB for `'lualatex'`.
+
 ## 5. The CLI
 
 `mpost-wasm` should be a drop-in for `mpost` for the flags people actually use:

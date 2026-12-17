@@ -409,6 +409,51 @@ it to 25 ms with the same PDF content but a different `%%Invocation` comment, so
 it is not used (a decision for whoever owns the PDF bytes). Not
 done: CI, a release.
 
+## LuaHBTeX (branch `luahbtex`, 2026-12-17: committed locally, not pushed, not released)
+
+Asked for by the owner through TeXforge: TeX Live's `luahbtex`, the engine of
+its `lualatex` (LuaTeX 1.21.0 with HarfBuzz 10.2.0, Graphite2 1.3.14 and
+luaharfbuzz), beside `luatex.wasm`, which is unchanged. Built in the worktree
+`~/Source/mp-tikz-wasm-luahbtex`, branched from `dvips` 1253321. Route B:
+
+- `scripts/native-luahbtex.sh` builds it natively in a fresh
+  `vendor/native-luahbtex` and records 214 compile commands, plus HarfBuzz's 1
+  and Graphite2's 29. (`npm run build:luahbtex` runs this and the next step.)
+- `scripts/build-luahbtex-wasm.sh` writes `build/luahbtex`, in `build/luatex`'s
+  layout, and `dist/luahbtex.{mjs,wasm}` (5,266,022 bytes, sha256
+  8cd44c63db5c836e752542be1a4100ac892483b7bc9c434c852391ca944cb8ed).
+- The build is reproducible: two clean builds, and a build from a second
+  directory, give the same bytes. It differs from luatex.wasm's in two ways
+  (docs/14 §18): `-ffile-prefix-map`, so no checkout path is embedded, and a
+  fixed Lua hash seed, so `lualatex.fmt` dumps reproducibly (loose end 15).
+
+**Formats.** `make-formats.mjs` dumps them as `fmtutil.cnf` does, into TeX
+Live's per-engine directories:
+
+- `web2c/luahbtex/lualatex.fmt`, with luahbtex (6,526,411 bytes, sha256
+  704e167e15b47dc491ddbc47ef0daeab59bec20a998e88b88df88f1429f4b6b6);
+- plain `web2c/luatex/luatex.fmt`, with luatex.wasm, for TeXforge. It is not
+  byte-reproducible (loose end 15).
+
+Neither is found by name, nor bundled: `ls-R` and the bundles are unchanged.
+
+**API.** `latex(…, { engine: 'luahblatex', output: 'pdf' })` runs it, PDF
+only (docs/08 §4.7). It needs `texmfDir` until a bundle carries the format;
+whether one should, and at what size, is the owner's call. `'lualatex'` and the
+default are unchanged, pinned by `test/e2e/luahbtex.test.ts`.
+
+**Gate.** `npm run test:golden:luahbtex`. The 6 cases are byte-equal to the
+native build of the pinned source, and pixel- and text-equal to TeX Live's
+lualatex 1.22.0. Devanagari must differ between node and HarfBuzz mode. Three
+mutants must fail: `nohb`, `fmt-luatex` and `seed`.
+
+**Known.**
+- A later run in the same instance can swap two ToUnicode entries for Arabic
+  presentation forms. TeX Live's lualatex does the same; it is luaotfload's
+  harf cache (docs/14 §18).
+- Not done: the CLI (`--engine` does not take `luahblatex`), CI, a bundle and
+  a release.
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40
@@ -1701,6 +1746,19 @@ and sync the website (`make sync-eschatolog`, dry run first) after a release.
     copies after the check, so a later `build:bundles` repacks the same
     bytes. A fix would sort the exceptions on dump or seed Lua
     deterministically; not worth a patch today.
+    **2026-12-17, `luahbtex` branch:** `luahbtex.wasm` seeds Lua
+    deterministically: `-Dluai_makeseed()=0U` on `lstate.c` alone, a build
+    define and not a patch (`scripts/build-luahbtex-wasm.sh`, docs/14 §18).
+    The seed is `time(NULL)` mixed with four addresses. A wasm module's
+    addresses are the same on every run, so with the time fixed the seed is
+    fixed, and two `lualatex.fmt` dumps are byte-identical.
+    `golden-luahbtex.mjs` checks this; its `--mutant=seed` fails without the
+    define, and its PDFs equal the native build's, which keeps the clock
+    seed. `luatex.wasm` is unchanged, so `dviluatex.fmt`, `dvilualatex.fmt`
+    and plain `luatex.fmt` (`web2c/luatex/`, which luatex.wasm dumps) are
+    still not reproducible. The same define for `luatex.wasm` is the owner's
+    decision: Clew-boss is to raise it at release time, since it changes
+    `luatex.wasm` and the `luatex` bundle's formats.
 16. ~~**`npm run build:bundles` deletes `dist/bundles/hot.json`**~~ — **fixed
     after the 0.3.0 release**: build-bundles keeps the file (dropping entries no
     bundle carries any more), and CI now generates the hot lists, so its
