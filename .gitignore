@@ -28,8 +28,9 @@
 /vendor/fontconfig-*/
 /vendor/expat-*/
 /vendor/wasm-build/
-# the pinned Ghostscript build (scripts/vendor-ghostscript.sh, vendor/GHOSTSCRIPT.lock)
+# the pinned Ghostscript builds (scripts/vendor-ghostscript.sh, vendor/GHOSTSCRIPT.lock)
 /vendor/ghostscript/
+/vendor/ghostscript-pdf/
 
 # tooling
 .emsdk-cache/

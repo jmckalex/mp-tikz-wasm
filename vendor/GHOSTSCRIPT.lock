@@ -21,3 +21,31 @@ COPYING                      57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c920
 # the native library of the same tree, built with -ffp-contract=off so its arithmetic is
 # gs.wasm's (no fused multiply-adds), for the golden tests' oracle (dvisvgm --libgs); optional
 native/libgs.10.08.dylib     5954e71f5742ed503b87d7817e541afeda27685df1f6b51dccb427f53fb58e41  build/native-lib/sobin/libgs.10.08.dylib
+
+# --- section ghostscript-pdf -----------------------------------------------------------
+# The second pinned build: the port's lean-pdf variant, the lean build above plus the
+# pdfwrite device, behind ps2pdf() (dist/ghostscript-pdf/, loaded only when ps2pdf() is
+# called). Everything above this line is the lean build's, unchanged; the lines below
+# go to vendor/ghostscript-pdf/ the same way, and its corresponding source is the
+# `git archive` of this commit, made by scripts/vendor-ghostscript.sh as for the lean build.
+#
+# source  ~/Source/ghostscript  commit 5f235aadb6e5f381e634b95e28d69bd7ae691a52 (origin/main)
+#         built from a clean `git archive 5f235aa` (under GS_DIR/build/rev-5f235aa/) with
+#         SOURCE_DATE_EPOCH=1797500655 (the commit's time) and Emscripten 6.0.0:
+#         VARIANT=lean-pdf ./build.sh, and tools/native-build.sh lib-lean-pdf for the native
+#         library. That library has lean-pdf's devices and no fused multiply-adds, and with
+#         the same arguments and argv[0] it writes the same PDF bytes as gs.wasm: the oracle
+#         of scripts/golden-dvips.mjs (gate 5). gsc is its command-line driver.
+section ghostscript-pdf
+commit                       5f235aadb6e5f381e634b95e28d69bd7ae691a52
+# the commit's time, which the build stamps on its built-in file system (SOURCE.md says how to rebuild)
+source-date-epoch            1797500655
+#
+# file                       sha256                                                            from (under GS_DIR)
+gs.js                        1a232662beaa0cbf07cb07ea160f43c42dbd62d0901ba45fa5c06ab173816bfc  build/rev-5f235aa/dist/lean-pdf/gs.js
+gs.wasm                      9cd6c586c1aaa22ae83f6c8504eeec7dd870f0a501debca3a276f6de8654636a  build/rev-5f235aa/dist/lean-pdf/gs.wasm
+LICENSE                      8ce064f423b7c24a011b6ebf9431b8bf9861a5255e47c84bfb23fc526d030a8b  build/rev-5f235aa/src/ghostscript-10.08.0/LICENSE
+COPYING                      57c8ff33c9c0cfc3ef00e650a1cc910d7ee479a8bc509f6c9209a7c2a11399d6  build/rev-5f235aa/src/ghostscript-10.08.0/doc/COPYING
+# optional, for the golden gate only
+native/libgs.10.08.dylib     d295444030eff8e1cf3594b7fbc3c80cf2cdef458e7ebcceedd3b042bee4432f  build/rev-5f235aa/build/native-lib-lean-pdf/sobin/libgs.10.08.dylib
+native/gsc                   8ae6f717a5930ff93c2f7f5b7d80d03769d37c89d0bb0fdb472d28a7706523a0  build/rev-5f235aa/build/native-lib-lean-pdf/sobin/gsc
