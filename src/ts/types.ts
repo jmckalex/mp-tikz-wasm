@@ -27,7 +27,7 @@ export type PrefetchKind = 'metapost' | 'latex' | 'lualatex' | 'plain';
 /** How much a run writes to the console; each level includes the ones before it. */
 export type LogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
 /** Who produced a log record: an engine's own output, the bundle loader, or the library itself. */
-export type LogSource = 'metapost' | 'tex' | 'dvisvgm' | 'xdvipdfmx' | 'bibtex' | 'makeindex' | 'bundle' | 'host';
+export type LogSource = 'metapost' | 'tex' | 'dvisvgm' | 'xdvipdfmx' | 'bibtex' | 'makeindex' | 'dvips' | 'ghostscript' | 'bundle' | 'host';
 export interface LogRecord {
   level: Exclude<LogLevel, 'silent'>;
   source: LogSource;
@@ -96,7 +96,7 @@ export interface MetaPostOptions {
   /** Where the Ghostscript module's gs.mjs and gs.wasm are; default `ghostscript/` beside index.js. */
   ghostscriptBaseUrl?: string;
   /** Pre-loaded Emscripten module factories (e.g. for a single-file build); in-process mode only. */
-  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any> };
+  modules?: { mplib?: (opts?: Record<string, unknown>) => Promise<any>; tex?: (opts?: Record<string, unknown>) => Promise<any>; luatex?: (opts?: Record<string, unknown>) => Promise<any>; dvisvgm?: (opts?: Record<string, unknown>) => Promise<any>; ghostscript?: (opts?: Record<string, unknown>) => Promise<any>; bibtex?: (opts?: Record<string, unknown>) => Promise<any>; makeindex?: (opts?: Record<string, unknown>) => Promise<any>; xetex?: (opts?: Record<string, unknown>) => Promise<any>; xdvipdfmx?: (opts?: Record<string, unknown>) => Promise<any>; dvips?: (opts?: Record<string, unknown>) => Promise<any> };
   /** Custom bundle I/O (e.g. files embedded in the page); in-process mode only. */
   bundleIO?: { fetch(url: string): Promise<Uint8Array>; fetchSync?: (url: string) => Uint8Array; fetchJson(url: string): Promise<unknown> };
   /** Run in-process instead of in a Web Worker (default: worker in browsers, in-process in Node). */
@@ -168,7 +168,7 @@ export interface RunStats {
 
 export interface Diagnostic {
   severity: 'error' | 'warning';
-  source: 'metapost' | 'tex' | 'bundle' | 'host' | 'bibtex' | 'makeindex';
+  source: 'metapost' | 'tex' | 'bundle' | 'host' | 'bibtex' | 'makeindex' | 'dvips' | 'ghostscript';
   message: string;
   help?: string[];
   file?: string;
@@ -247,11 +247,12 @@ export interface LatexRunOptions {
   /** What the run produces: 'svg' (default; DVI, then one SVG per page through dvisvgm) or 'pdf'
    *  (pdfTeX's or LuaTeX's own PDF back end, or xdvipdfmx after XeTeX: `pdf` in the result holds
    *  the document, `pages` is empty, and the SVG options -- fonts, bbox, dvisvgmArgs, svg, pages --
-   *  do not apply). */
-  output?: 'svg' | 'pdf';
+   *  do not apply), or 'dvi' (TeX's DVI in `dvi`, for dvips(): PGF draws with its dvips driver,
+   *  and the pre-warmed format is not used; not with XeTeX, whose XDV dvips cannot read). */
+  output?: 'svg' | 'pdf' | 'dvi';
   /** PGF system driver. 'dvisvgm' (default) prepends \def\pgfsysdriver{pgfsys-dvisvgm.def} so TikZ
-   *  draws with SVG specials -- with output 'pdf', the driver that matches it instead
-   *  (pgfsys-pdftex.def, pgfsys-luatex.def or pgfsys-xetex.def); 'auto' leaves PGF's own choice (in DVI mode dvips,
+   *  draws with SVG specials -- with output 'pdf' or 'dvi', the driver that matches it instead
+   *  (pgfsys-pdftex.def, pgfsys-luatex.def, pgfsys-xetex.def or pgfsys-dvips.def); 'auto' leaves PGF's own choice (in DVI mode dvips,
    *  whose PostScript specials need Ghostscript and are ignored here). */
   pgfDriver?: 'dvisvgm' | 'auto';
   /** The pre-warmed format: 'auto' (default) runs documents that load tikz, pgfplots or tikz-cd with
@@ -283,10 +284,12 @@ export interface LatexRunOptions {
 
 export interface LatexResult {
   status: Status;
-  /** One SVG per DVI page (empty with output 'pdf'). */
+  /** One SVG per DVI page (empty with output 'pdf' or 'dvi'). */
   pages: string[];
   /** The PDF, with output 'pdf' (absent when TeX wrote none). */
   pdf?: Uint8Array;
+  /** The DVI, with output 'dvi' (absent when TeX wrote none). */
+  dvi?: Uint8Array;
   log: string;             // TeX terminal transcript
   texLog: string;          // the .log file
   /** The .log file's bytes, as TeX wrote them (absent when TeX wrote none). TeX breaks a log line after
@@ -343,6 +346,60 @@ export interface ToolResult {
    *  Pass them to the next latex() run with the previous run's artifacts. */
   artifacts: Record<string, Uint8Array>;
   /** The .blg's or .ilg's warnings and errors, with the file and line they name. */
+  diagnostics: Diagnostic[];
+  stats: { totalMs: number };
+}
+
+// ---- dvips and ps2pdf (dvips.wasm; Ghostscript with pdfwrite) --------------
+
+export interface DvipsOptions {
+  /** The DVI file: a whole document's, or DviPages' pageDvi(n) for page n alone (then `page: n` too). */
+  dvi: Uint8Array;
+  /** Write this page only: its place in the file, 1-based, as `dvips -p =N -l =N`. For pageDvi(n), n. */
+  page?: number;
+  /** The DVI's name without .dvi: the PostScript's %%Title. Default 'doc'. */
+  jobName?: string;
+  /** Files to place beside it: EPS figures, a header= file the document names. They stay on the
+   *  instance, as latex()'s `files` do, until removeFiles. */
+  files?: Record<string, string | Uint8Array>;
+  /** More command-line options, before the file: ['-t', 'a4']. */
+  args?: string[];
+  /** The %%CreationDate: 'fixed' (default, 2025-01-01T00:00:00Z), 'now', or an instant, as latex()'s. */
+  date?: 'fixed' | 'now' | Date | number;
+}
+
+export interface DvipsResult {
+  /** 'ok'; 'warning' when dvips reported a problem it carried on from (a figure it could not
+   *  find, a font it replaced) and wrote the PostScript, though it exits 1 then; 'error' when it
+   *  stopped (`dvips: ! ...`) or wrote no PostScript. */
+  status: Status;
+  exitCode: number;
+  /** The PostScript, or null (status 'error'). */
+  ps: Uint8Array | null;
+  /** What dvips printed. */
+  log: string;
+  diagnostics: Diagnostic[];
+  stats: { totalMs: number };
+}
+
+export interface Ps2pdfOptions {
+  /** The PostScript: dvips()'s `ps`. */
+  ps: Uint8Array | string;
+  /** ps2pdf's arguments and nothing else: the dates, /ID and XMP are the clock's, and the 14
+   *  standard fonts are not embedded. Default false: ps2pdf's arguments plus -dOmitInfoDate
+   *  -dOmitID -dOmitXMP, so the same PostScript always gives the same bytes (no dates, no /ID,
+   *  no XMP), and every font embedded (src/ts/ps2pdf.ts). */
+  plain?: boolean;
+}
+
+export interface Ps2pdfResult {
+  /** 'ok'; 'warning' when Ghostscript printed warnings; 'error' when it failed, wrote no PDF, or
+   *  the Ghostscript module has no pdfwrite device (the pinned lean one has none). */
+  status: Status;
+  exitCode: number;
+  pdf: Uint8Array | null;
+  /** What Ghostscript printed. */
+  log: string;
   diagnostics: Diagnostic[];
   stats: { totalMs: number };
 }

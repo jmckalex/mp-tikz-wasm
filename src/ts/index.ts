@@ -2,7 +2,7 @@
  * mp-tikz-wasm — public API (docs/08). `MetaPost.create()` starts a Web
  * Worker in browsers and runs in-process in Node (or when `worker: false`).
  */
-import type { MetaPostOptions, RunOptions, RunResult, ProgressEvent, BundleName, LatexRunOptions, LatexResult, PrefetchKind, LogLevel, LogRecord, BibtexOptions, MakeindexOptions, ToolResult } from './types.js';
+import type { MetaPostOptions, RunOptions, RunResult, ProgressEvent, BundleName, LatexRunOptions, LatexResult, PrefetchKind, LogLevel, LogRecord, BibtexOptions, MakeindexOptions, ToolResult, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult } from './types.js';
 import { MetaPostCore, type ToolName } from './core.js';
 import { Logger, DEFAULT_LOG_LEVEL, LOG_LEVELS, isLogLevel, consoleSink } from './logger.js';
 import { BundleSet, browserIO } from './vfs/bundle.js';
@@ -20,6 +20,7 @@ export { LOG_LEVELS, formatRecord, consoleSink } from './logger.js';
 export { DEFAULT_BUNDLES } from './bundles-config.js';
 export { figureHash, figureName, figureDocument, extractFigures, renderFigure, wrapTikz, wrapMetaPost, makeZip, FIGURE_FILE } from './figures.js';
 export type { FigureKind, FigureRequest, FigureResult, SavedFigure, FoundFigure } from './figures.js';
+export { DviPages, DviError } from './dvi-pages.js';
 
 type Listener = (e: any) => void;
 
@@ -29,6 +30,8 @@ interface Backend {
   latex(source: string, options: LatexRunOptions): Promise<LatexResult>;
   bibtex(options: BibtexOptions): Promise<ToolResult>;
   makeindex(options: MakeindexOptions): Promise<ToolResult>;
+  dvips(options: DvipsOptions): Promise<DvipsResult>;
+  ps2pdf(options: Ps2pdfOptions): Promise<Ps2pdfResult>;
   addFiles(files: Record<string, string | Uint8Array>): Promise<void>;
   removeFiles(names?: string[]): Promise<void>;
   clearCache(): Promise<void>;
@@ -76,7 +79,7 @@ class InProcessBackend implements Backend {
     const ghostscript = dvisvgmFactory && ghostscriptWanted(o.ghostscript, o.bundles ?? DEFAULT_BUNDLES)
       ? ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsBase).href, wasmUrl: new URL('gs.wasm', gsBase).href, fetch: (u) => io.fetch(u), factory: o.modules?.ghostscript as GhostscriptFactory | undefined, log: (m) => this.logger.info('host', m) })
       : undefined;
-    // bibtex.wasm, makeindex.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use, so a host that never asks pays nothing
+    // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use, so a host that never asks pays nothing
     const toolFactories = new Map<string, Promise<any>>();
     const tools = (name: ToolName) => {
       let f = toolFactories.get(name);
@@ -95,6 +98,8 @@ class InProcessBackend implements Backend {
   latex(source: string, options: LatexRunOptions) { return this.core.latex(source, options); }
   bibtex(options: BibtexOptions) { return this.core.bibtex(options); }
   makeindex(options: MakeindexOptions) { return this.core.makeindex(options); }
+  dvips(options: DvipsOptions) { return this.core.dvips(options); }
+  ps2pdf(options: Ps2pdfOptions) { return this.core.ps2pdf(options); }
   async addFiles(files: Record<string, string | Uint8Array>) { this.core.addFiles(files); }
   async removeFiles(names?: string[]) { this.core.removeFiles(names); }
   async clearCache() { this.core.clearCache(); }
@@ -177,6 +182,8 @@ class WorkerBackend implements Backend {
   }
   bibtex(options: BibtexOptions) { return this.call<ToolResult>('bibtex', { options }); }
   makeindex(options: MakeindexOptions) { return this.call<ToolResult>('makeindex', { options }); }
+  dvips(options: DvipsOptions) { return this.call<DvipsResult>('dvips', { options }); }
+  ps2pdf(options: Ps2pdfOptions) { return this.call<Ps2pdfResult>('ps2pdf', { options }); }
   addFiles(files: Record<string, string | Uint8Array>) { return this.call<void>('addFiles', { files }); }
   removeFiles(names?: string[]) { return this.call<void>('removeFiles', { names }); }
   clearCache() { return this.call<void>('clearCache'); }
@@ -278,6 +285,18 @@ export class MetaPost {
   bibtex(options: BibtexOptions = {}): Promise<ToolResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.bibtex(options), 'bibtex'), 'bibtex')); }
   /** makeindex on the .idx a latex() run wrote: doc.ind and doc.ilg come back in `artifacts`. */
   makeindex(options: MakeindexOptions = {}): Promise<ToolResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.makeindex(options), 'makeindex'), 'makeindex')); }
+  /**
+   * dvips on a DVI file: its PostScript, the whole document
+   * or one page (`page`). For one page of a DVI still being written, pass DviPages' pageDvi(n)
+   * with `page: n`. Serialised with run() and latex() on this instance.
+   */
+  dvips(options: DvipsOptions): Promise<DvipsResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.dvips(options), 'dvips'), 'dvips')); }
+  /**
+   * PostScript to PDF, as ps2pdf, the same bytes every time and every font embedded by default (docs/08).
+   * Needs a Ghostscript module with pdfwrite (`ghostscript: true`, and `modules.ghostscript`
+   * when the pinned lean module, which has none, is not enough); without one, an 'error' result says so.
+   */
+  ps2pdf(options: Ps2pdfOptions): Promise<Ps2pdfResult> { return this.serialise(() => this.failing(this.watchdog(this.backend.ps2pdf(options), 'ps2pdf'), 'ps2pdf')); }
   private serialise<T>(task: () => Promise<T>): Promise<T> {
     const next = this.queue.then(task, task);
     this.queue = next.catch(() => undefined);

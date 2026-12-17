@@ -172,6 +172,10 @@ mkdir -p "$OUT/dvips"
 for d in base l3backend; do
   t="$(tree_with "dvips/$d" || true)"; [ -n "$t" ] && cp -R "$t/dvips/$d" "$OUT/dvips/$d"
 done
+# dvips.wasm (dvips()) reads dvips's own configuration first: config.ps as TeX Live ships it in
+# texmf-dist (A4 first; resolution, mode, partial font downloading), not a tlmgr-edited copy in
+# texmf-config, so the paper does not depend on the machine that built the tree. Same bundle.
+[ -f "$TEXMF/dvips/config/config.ps" ] && mkdir -p "$OUT/dvips/config" && cp "$TEXMF/dvips/config/config.ps" "$OUT/dvips/config/config.ps"
 for top in dvips tex/generic tex/latex; do
   t="$(tree_with "$top/pstricks" || true)"; [ -n "$t" ] || { echo "  warning: $top/pstricks not found in any TeX tree; PSTricks will not work" >&2; continue; }
   mkdir -p "$OUT/$top"

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseBibtexLog, parseMakeindexLog } from '../../src/ts/texutils.js';
+import { parseBibtexLog, parseMakeindexLog, parseDvipsLog } from '../../src/ts/texutils.js';
 
 // transcripts as BibTeX 0.99d and makeindex 2.17 (TeX Live 2025) write them
 const BLG = `This is BibTeX, Version 0.99d (TeX Live 2025)
@@ -66,5 +66,23 @@ describe('makeindex transcript', () => {
       { severity: 'error', source: 'makeindex', message: 'Missing arguments -- need two (premature LFD).', file: 'doc.idx', line: 40 },
       { severity: 'warning', source: 'makeindex', message: 'Unmatched range closing operator ).', file: 'doc.idx', line: 39 },
     ]);
+  });
+});
+
+describe('parseDvipsLog', () => {
+  it("reads dvips's problems, the ones it carries on from and the ones that stop it", () => {
+    // as dvips(k) 2025.1 prints them, named by argv[0]: /bin/dvips in dvips.wasm, dvips from a shell
+    const log = `This is dvips(k) 2025.1 (TeX Live 2025)  Copyright 2025 Radical Eye Software (www.radicaleye.com)
+' TeX output 2025.01.01:0000' -> doc.ps
+</texmf/dvips/base/tex.pro></texmf/dvips/base/texps.pro>. [1
+/bin/dvips: Could not find figure file nothere.eps; continuing.
+]
+dvips: ! Bad DVI file: first byte not preamble
+`;
+    expect(parseDvipsLog(log)).toEqual([
+      { severity: 'warning', source: 'dvips', message: 'Could not find figure file nothere.eps; continuing.' },
+      { severity: 'error', source: 'dvips', message: 'Bad DVI file: first byte not preamble' },
+    ]);
+    expect(parseDvipsLog("' TeX output 2025.01.01:0000' -> doc.ps\n[1] [2]\n")).toEqual([]);
   });
 });

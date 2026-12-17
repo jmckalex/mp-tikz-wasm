@@ -11,7 +11,7 @@ import { resolveBundleSpecs, DEFAULT_BUNDLES } from './bundles-config.js';
 import { Logger, DEFAULT_LOG_LEVEL } from './logger.js';
 import { isNode, nodeIO } from './node.js';
 import { ghostscriptLoader, ghostscriptWanted } from './ghostscript.js';
-import type { MetaPostOptions, RunOptions, LatexRunOptions, LogLevel, BibtexOptions, MakeindexOptions } from './types.js';
+import type { MetaPostOptions, RunOptions, LatexRunOptions, LogLevel, BibtexOptions, MakeindexOptions, DvipsOptions, Ps2pdfOptions } from './types.js';
 
 // Node worker_threads: give the rest of this file the Web Worker surface it uses
 // (self.onmessage, postMessage, close), backed by parentPort.
@@ -26,7 +26,7 @@ if (isNode) {
   }
 }
 
-export interface WorkerRequest { id: number; op: 'init' | 'run' | 'latex' | 'bibtex' | 'makeindex' | 'addFiles' | 'removeFiles' | 'clearCache' | 'preload' | 'prefetch' | 'setLogLevel' | 'dispose'; [k: string]: unknown }
+export interface WorkerRequest { id: number; op: 'init' | 'run' | 'latex' | 'bibtex' | 'makeindex' | 'dvips' | 'ps2pdf' | 'addFiles' | 'removeFiles' | 'clearCache' | 'preload' | 'prefetch' | 'setLogLevel' | 'dispose'; [k: string]: unknown }
 export interface WorkerResponse { id: number; ok: boolean; result?: unknown; error?: string }
 export interface WorkerEvent { event: 'progress' | 'log' | 'record'; data: unknown }
 
@@ -71,7 +71,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         const ghostscript = dvisvgmFactory && ghostscriptWanted(options.ghostscript, options.bundles ?? DEFAULT_BUNDLES)
           ? ghostscriptLoader({ glueUrl: new URL('gs.mjs', gsBase).href, wasmUrl: new URL('gs.wasm', gsBase).href, fetch: (u) => io.fetch(u), log: (m) => logger?.info('host', m) })
           : undefined;
-        // bibtex.wasm, makeindex.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use
+        // bibtex.wasm, makeindex.wasm, dvips.wasm, xetex.wasm and xdvipdfmx.wasm: imported on first use
         const toolFactories = new Map<string, Promise<any>>();
         const tools = (name: ToolName) => { let f = toolFactories.get(name); if (!f) toolFactories.set(name, f = glue(`./${name}.mjs`)); return f; };
         core = new MetaPostCore({
@@ -95,6 +95,8 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       }
       case 'bibtex': post({ id: req.id, ok: true, result: await core!.bibtex(req.options as BibtexOptions) }); break;
       case 'makeindex': post({ id: req.id, ok: true, result: await core!.makeindex(req.options as MakeindexOptions) }); break;
+      case 'dvips': post({ id: req.id, ok: true, result: await core!.dvips(req.options as DvipsOptions) }); break;
+      case 'ps2pdf': post({ id: req.id, ok: true, result: await core!.ps2pdf(req.options as Ps2pdfOptions) }); break;
       case 'addFiles': core!.addFiles(req.files as Record<string, string | Uint8Array>); post({ id: req.id, ok: true }); break;
       case 'removeFiles': core!.removeFiles(req.names as string[] | undefined); post({ id: req.id, ok: true }); break;
       case 'clearCache': core!.clearCache(); post({ id: req.id, ok: true }); break;

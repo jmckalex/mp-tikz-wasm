@@ -13,10 +13,11 @@ import { listFiles, mkdirp, writeFileDeep, isUnloadedLazy, ensureLoaded, trackWr
 import { scanTexBlocks, scanInputs, type TexBlock } from './tex/scanner.js';
 import { TexBridge, MemorySnippetCache, resolveEngine, canonicalBody, texErrorMessage, texErrorHelp, texLogLine, pastEmptyAt79, logLines, logText, type Snippet, type ResolvedEngine, type SnippetCache } from './tex/bridge.js';
 import { parseMetaPostLog } from './diagnostics.js';
-import { parseBibtexLog, parseMakeindexLog } from './texutils.js';
+import { parseBibtexLog, parseMakeindexLog, parseDvipsLog } from './texutils.js';
+import { ps2pdfArgs } from './ps2pdf.js';
 import { postProcessSvg } from './render/svg.js';
 import { Logger, silentLogger, ms, plural } from './logger.js';
-import type { MetaPostOptions, RunOptions, RunResult, FigureResult, Diagnostic, RunStats, Figure, OutputFormat, ProgressEvent, LatexRunOptions, LatexResult, BibtexOptions, MakeindexOptions, ToolResult, Status } from './types.js';
+import type { MetaPostOptions, RunOptions, RunResult, FigureResult, Diagnostic, RunStats, Figure, OutputFormat, ProgressEvent, LatexRunOptions, LatexResult, BibtexOptions, MakeindexOptions, ToolResult, Status, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult } from './types.js';
 
 /** TEXMFVAR in the bundled texmf.cnf — where luaotfload keeps its font cache. */
 const TEXMF_VAR = '/texmf-var';
@@ -66,7 +67,7 @@ const DEFAULT_EXT: Record<number, string> = {
   [MpFtype.fontmap]: '.map', [MpFtype.encoding]: '.enc', [MPX_FTYPE_TFM]: '.tfm', [MPX_FTYPE_VF]: '.vf',
 };
 
-export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx';
+export type ToolName = 'bibtex' | 'makeindex' | 'xetex' | 'xdvipdfmx' | 'dvips';
 
 export interface CoreEnv {
   mplibFactory: MplibFactory;
@@ -76,8 +77,8 @@ export interface CoreEnv {
   dvisvgmFactory?: DvisvgmFactory;
   /** the Ghostscript module for dvisvgm's PostScript (ghostscript.ts), when enabled; null if it cannot be loaded */
   ghostscript?: () => Promise<Ghostscript | null>;
-  /** bibtex.wasm, makeindex.wasm, and xetex.wasm with its PDF driver xdvipdfmx.wasm (engine 'xelatex' /
-   *  'xetex'), loaded on first use; undefined if this build has none */
+  /** bibtex.wasm, makeindex.wasm, dvips.wasm, and xetex.wasm with its PDF driver xdvipdfmx.wasm (engine
+   *  'xelatex' / 'xetex'), loaded on first use; undefined if this build has none */
   tools?: (name: ToolName) => Promise<TexFactory | undefined>;
   /** bundles merged into /texmf (browser, or Node without texmfDir) */
   bundles?: BundleSet;
@@ -412,7 +413,9 @@ export class MetaPostCore {
     const t0 = now();
     if (!this.env.texFactory) throw new Error('mp-tikz-wasm: tex.wasm is not available in this build');
     const pdfOut = lo.output === 'pdf';
-    if (!pdfOut && !this.env.dvisvgmFactory) throw new Error('mp-tikz-wasm: dvisvgm.wasm is not available in this build');
+    // output 'dvi': TeX's DVI as it is, for dvips() (PGF's dvips driver; no dvisvgm, no snapshot)
+    const dviOut = lo.output === 'dvi';
+    if (!pdfOut && !dviOut && !this.env.dvisvgmFactory) throw new Error('mp-tikz-wasm: dvisvgm.wasm is not available in this build');
     const job = lo.jobName ?? 'doc';
     let engine = lo.engine ?? 'latex';
     if (engine === 'auto') engine = needsLuaTeX(source) ? 'lualatex' : /\\bye\b/.test(source) ? 'plain' : 'latex';
@@ -422,6 +425,7 @@ export class MetaPostCore {
     const xe = engine === 'xelatex' || engine === 'xetex';
     const xetexFactory = xe ? await this.env.tools?.('xetex') : undefined;
     if (xe && !xetexFactory) throw new Error('mp-tikz-wasm: xetex.wasm is not available in this build');
+    if (xe && dviOut) throw new Error(`mp-tikz-wasm: latex(): engine '${engine}' writes XDV, which dvips cannot read; output 'dvi' is for latex, lualatex, plain and tex`);
     const xdvipdfmxFactory = xe && pdfOut ? await this.env.tools?.('xdvipdfmx') : undefined;
     if (xe && pdfOut && !xdvipdfmxFactory) throw new Error('mp-tikz-wasm: xdvipdfmx.wasm is not available in this build');
     // 'plain' is plain TeX with e-TeX (TeX Live's etex), which PGF requires;
@@ -432,7 +436,7 @@ export class MetaPostCore {
     // the pre-warmed snapshot: latex.fmt with pgf/pgfplots/tikz-cd preloaded
     const snapshot = lo.snapshot ?? this.env.options.snapshot ?? 'auto';
     // (not for PDF output: the snapshot has PGF's dvisvgm driver built in)
-    if (engine === 'latex' && snapshot !== 'none' && !pdfOut && this.hasSnapshot()) {
+    if (engine === 'latex' && snapshot !== 'none' && !pdfOut && !dviOut && this.hasSnapshot()) {
       const usesTikz = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\b(tikz|pgfplots|tikz-cd)\b|\\documentclass\s*\[[^\]]*\btikz\b/.test(source);
       if (snapshot === 'tikz' || usesTikz) fmt = 'tikz';
     }
@@ -443,11 +447,11 @@ export class MetaPostCore {
     // or, for PDF output, the driver of the engine writing the PDF.
     let doc = source;
     if ((lo.pgfDriver ?? 'dvisvgm') === 'dvisvgm') {
-      const driver = !pdfOut ? 'pgfsys-dvisvgm.def' : lua ? 'pgfsys-luatex.def' : xe ? 'pgfsys-xetex.def' : 'pgfsys-pdftex.def';
+      const driver = dviOut ? 'pgfsys-dvips.def' : !pdfOut ? 'pgfsys-dvisvgm.def' : lua ? 'pgfsys-luatex.def' : xe ? 'pgfsys-xetex.def' : 'pgfsys-pdftex.def';
       const line = `\\def\\pgfsysdriver{${driver}}`;
       doc = source.startsWith('%&') ? source.replace(/^([^\n]*\n)/, `$1${line}`) : line + source;  // same first line: no line-number shift
     }
-    this.logger.info('host', `latex ${job}.tex: ${source.length} bytes, engine ${engine}, format ${fmt}${pdfOut ? ', PDF output' : ''}`);
+    this.logger.info('host', `latex ${job}.tex: ${source.length} bytes, engine ${engine}, format ${fmt}${pdfOut ? ', PDF output' : dviOut ? ', DVI output' : ''}`);
     this.progress({ phase: 'typesetting', detail: engine });
     // 1. TeX → DVI
     let dvi: Uint8Array | null = null;
@@ -548,8 +552,13 @@ export class MetaPostCore {
         if (!diagnostics.some((d) => d.severity === 'error')) diagnostics.push({ severity: 'error', source: 'host', message: `xdvipdfmx failed (exit ${r.exitCode}): ${r.log.slice(-300) || 'no output'}` });
       }
     }
-    // 3. DVI → SVG (PDF output is finished: TeX, or xdvipdfmx, wrote it)
-    if (pdfOut) {
+    // 3. DVI → SVG (PDF output is finished: TeX, or xdvipdfmx, wrote it; DVI output is TeX's)
+    if (dviOut) {
+      if (!dvi) {
+        status = diagnostics.some((d) => d.severity === 'error') ? 'error' : 'fatal';
+        if (!diagnostics.length) diagnostics.push(noOutputDiagnostic('DVI', tex.exitCode, tex.log, engine, fmt));
+      }
+    } else if (pdfOut) {
       if (!pdf && !(xe && dvi)) {
         status = diagnostics.some((d) => d.severity === 'error') ? 'error' : 'fatal';
         if (!diagnostics.length) diagnostics.push(noOutputDiagnostic(xe ? 'XDV' : 'PDF', tex.exitCode, tex.log, engine, fmt));
@@ -641,10 +650,12 @@ export class MetaPostCore {
     }
     const totalMs = now() - t0;
     this.report(diagnostics);
-    this.logger.info('host', pdfOut
+    this.logger.info('host', dviOut
+      ? `latex ${job}.tex: ${status}, ${dvi ? `${(dvi as Uint8Array).length}-byte DVI` : 'no DVI'} in ${ms(totalMs)}`
+      : pdfOut
       ? `latex ${job}.tex: ${status}, ${pdf ? `${(pdf as Uint8Array).length}-byte PDF` : 'no PDF'} in ${ms(totalMs)}`
       : `latex ${job}.tex: ${status}, ${plural(pages.length, 'page')} in ${ms(totalMs)} (TeX ${ms(tex.ms)}, dvisvgm ${ms(dvisvgmMs)})`);
-    return { status, pages, ...(pdf ? { pdf: pdf as Uint8Array } : {}), log: tex.log, texLog, ...(texLogBytes ? { texLogBytes } : {}), dvisvgmLog, ...(driverLog !== undefined ? { driverLog } : {}), diagnostics, stats: { totalMs, texMs: tex.ms, dvisvgmMs, texSetupMs: tex.setupMs, texMainMs: tex.mainMs, instantiateMs: tex.ms - tex.setupMs - tex.mainMs, ...(driverMs !== undefined ? { driverMs } : {}) }, format: fmt, artifacts };
+    return { status, pages, ...(pdf ? { pdf: pdf as Uint8Array } : {}), ...(dviOut && dvi ? { dvi: dvi as Uint8Array } : {}), log: tex.log, texLog, ...(texLogBytes ? { texLogBytes } : {}), dvisvgmLog, ...(driverLog !== undefined ? { driverLog } : {}), diagnostics, stats: { totalMs, texMs: tex.ms, dvisvgmMs, texSetupMs: tex.setupMs, texMainMs: tex.mainMs, instantiateMs: tex.ms - tex.setupMs - tex.mainMs, ...(driverMs !== undefined ? { driverMs } : {}) }, format: fmt, artifacts };
   }
 
   /**
@@ -666,6 +677,86 @@ export class MetaPostCore {
     const input = mo.input ?? 'doc.idx';
     const args = [...(mo.style ? ['-s', mo.style] : []), ...(mo.args ?? []), input];
     return this.runTool('makeindex', args, mo.files, input, (exit, ds) => (exit !== 0 ? 'error' : ds.length ? 'warning' : 'ok'), parseMakeindexLog);
+  }
+
+  /**
+   * dvips (dvips.wasm, dvipsk 2025.1) on a DVI file: the PostScript of the whole document, or of
+   * one page (`page`). A page of a DVI that is still being written comes from DviPages.pageDvi(n)
+   * (dvi-pages.ts): dvips reads the pages it skips for the headers, paper size and colours they
+   * carry, so page n's PostScript stands alone. Like latex(), a fresh module each time.
+   */
+  async dvips(o: DvipsOptions): Promise<DvipsResult> {
+    const t0 = now();
+    if (!(o?.dvi instanceof Uint8Array)) throw new Error('mp-tikz-wasm: dvips(): dvi must be a Uint8Array');
+    if (o.page !== undefined && !(Number.isInteger(o.page) && o.page >= 1)) throw new Error('mp-tikz-wasm: dvips(): page must be a whole number from 1');
+    const factory = await this.env.tools?.('dvips');
+    if (!factory) throw new Error('mp-tikz-wasm: dvips.wasm is not available in this build');
+    if (o.files) this.addFiles(o.files);
+    const job = o.jobName ?? 'doc';
+    const date = o.date instanceof Date ? o.date.getTime() / 1000 : typeof o.date === 'number' ? o.date / 1000 : o.date;
+    if (typeof date === 'number' && !Number.isFinite(date)) throw new Error('mp-tikz-wasm: dvips(): date is not a valid time');
+    this.progress({ phase: 'running', detail: 'dvips' });
+    let ps: Uint8Array | null = null;
+    const args = [...(o.args ?? []), ...(o.page ? ['-p', `=${o.page}`, '-l', `=${o.page}`] : []), '-o', `${job}.ps`, `${job}.dvi`];
+    const r = await runTex(factory, {
+      program: '/bin/dvips',
+      date,
+      args,
+      setup: (M) => { mkdirp(M.FS, '/work'); this.installTexmf(M.FS, M.NODEFS); this.copyUserFiles(M); writeFileDeep(M.FS, `/work/${job}.dvi`, o.dvi); M.FS.chdir('/work'); },
+      collect: (M) => { try { ps = M.FS.readFile(`/work/${job}.ps`, { encoding: 'binary' }) as Uint8Array; } catch { ps = null; } },
+      onLine: (l) => { this.env.onLog?.(l); this.logger.debug('dvips', l); },
+    });
+    const diagnostics = parseDvipsLog(r.log);
+    // dvips exits 1 after a problem it carried on from (a missing figure) as after one that stopped
+    // it (`dvips: ! ...`); only the second leaves the PostScript unfinished
+    if (diagnostics.some((d) => d.severity === 'error')) ps = null;
+    else if (!ps || (r.exitCode !== 0 && !diagnostics.length)) {
+      const said = r.log.split('\n').filter((l) => l.trim() && !/^This is dvips/.test(l)).slice(-3).join(' ');
+      diagnostics.push({ severity: 'error', source: 'dvips', message: said || `dvips failed (exit ${r.exitCode})` });
+      ps = null;
+    }
+    const status: Status = !ps ? 'error' : diagnostics.length ? 'warning' : 'ok';
+    const totalMs = now() - t0;
+    this.report(diagnostics);
+    const out = ps as Uint8Array | null;
+    this.logger.info('host', `dvips ${job}.dvi${o.page ? ` page ${o.page}` : ''}: ${status}${r.exitCode ? ` (exit ${r.exitCode})` : ''}, ${out ? `${out.length}-byte PostScript` : 'no PostScript'} in ${ms(totalMs)}`);
+    return { status, exitCode: r.exitCode, ps: out, log: r.log, diagnostics, stats: { totalMs } };
+  }
+
+  /**
+   * PostScript to PDF, as ps2pdf does it (ps2pdf.ts: its arguments, plus -dOmitInfoDate -dOmitID
+   * -dOmitXMP and every font embedded, unless `plain`). Needs the Ghostscript module (the
+   * `ghostscript` option or bundle) built with the pdfwrite device; the lean module pinned for
+   * dvisvgm has none (bbox and nullpage only), and then this says so. One interpreter per call.
+   */
+  async ps2pdf(o: Ps2pdfOptions): Promise<Ps2pdfResult> {
+    const t0 = now();
+    if (typeof o?.ps !== 'string' && !(o?.ps instanceof Uint8Array)) throw new Error('mp-tikz-wasm: ps2pdf(): ps must be a string or a Uint8Array');
+    const fail = (message: string, help?: string[], log = '', exitCode = -1): Ps2pdfResult => {
+      const diagnostics: Diagnostic[] = [{ severity: 'error', source: 'ghostscript', message, ...(help ? { help } : {}) }];
+      this.report(diagnostics);
+      this.logger.info('host', `ps2pdf: error, no PDF in ${ms(now() - t0)}`);
+      return { status: 'error', exitCode, pdf: null, log, diagnostics, stats: { totalMs: now() - t0 } };
+    };
+    const gs = await this.env.ghostscript?.();
+    if (!gs) return fail('ps2pdf needs the Ghostscript module, which is not loaded', ["turn it on with MetaPost.create({ ghostscript: true }) or the 'ghostscript' bundle"]);
+    const devices = gs.devices();
+    if (!devices.includes('pdfwrite')) {
+      return fail(`this Ghostscript module has no pdfwrite device (its output devices: ${devices.join(', ') || 'none'}), and ps2pdf needs one`,
+        ["the Ghostscript pinned with mp-tikz-wasm is the port's lean build, made for dvisvgm's PostScript, which writes no files; ps2pdf needs a build with pdfwrite (its gs.mjs and gs.wasm in ghostscriptBaseUrl, or its factory as modules.ghostscript)"]);
+    }
+    this.progress({ phase: 'running', detail: 'ps2pdf' });
+    const ps = typeof o.ps === 'string' ? Uint8Array.from(o.ps, (c) => c.charCodeAt(0) & 255) : o.ps;
+    const r = gs.runJob(ps2pdfArgs('in.ps', 'out.pdf', { plain: o.plain }), { 'in.ps': ps }, ['out.pdf']);
+    const log = (r.stdout + r.stderr).replace(/\s+$/, '');
+    const pdf = r.files['out.pdf'];
+    if (r.code < 0 || !pdf || !pdf.length) return fail(`Ghostscript wrote no PDF (code ${r.code})${log ? `: ${log.split('\n').slice(-3).join(' ')}` : ''}`, undefined, log, r.code);
+    const diagnostics: Diagnostic[] = log ? log.split('\n').filter((l) => l.trim()).slice(0, 20).map((l) => ({ severity: 'warning' as const, source: 'ghostscript' as const, message: l.trim() })) : [];
+    const status: Status = diagnostics.length ? 'warning' : 'ok';
+    const totalMs = now() - t0;
+    this.report(diagnostics);
+    this.logger.info('host', `ps2pdf: ${status}, ${pdf.length}-byte PDF in ${ms(totalMs)}`);
+    return { status, exitCode: r.code, pdf, log, diagnostics, stats: { totalMs } };
   }
 
   /** One run of a TeX Live utility: what it wrote in /work comes back, its transcript as diagnostics. */

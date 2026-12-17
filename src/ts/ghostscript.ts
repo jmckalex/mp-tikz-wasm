@@ -107,6 +107,43 @@ export class Ghostscript {
     for (const dir of this.mounted.splice(0)) { try { FS.unmount(dir); } catch { /* ignore */ } }
   }
 
+  /**
+   * Run Ghostscript as a command line would (ps2pdf, for one), in a fresh instance of the
+   * interpreter: `files` are written under /gsjob (the current directory), `args` run, the
+   * files named in `outputs` read back, and /gsjob removed. Only one job at a time, and never
+   * while dvisvgm holds an instance. `devices` lists the output devices the module has, so a
+   * caller can say what is missing instead of failing inside Ghostscript.
+   */
+  runJob(args: string[], files: Record<string, Uint8Array>, outputs: string[]): { code: number; stdout: string; stderr: string; files: Record<string, Uint8Array | null> } {
+    const FS = this.M.FS, dir = '/gsjob';
+    const b = this.bridge();
+    try { FS.mkdirTree(dir); } catch { /* exists */ }
+    for (const [name, bytes] of Object.entries(files)) FS.writeFile(`${dir}/${name}`, bytes);
+    FS.chdir(dir);
+    let code = b.newInstance();
+    if (code >= 0) {
+      code = b.init(['gs', ...args]);
+      const quit = b.exit();
+      if (code === -101) code = 0;            // gs_error_Quit: -dBATCH's normal end
+      if (code === 0 && quit < 0) code = quit;
+      b.deleteInstance();
+    }
+    const text = (s: 1 | 2) => { const parts = this.out[s].splice(0); return new TextDecoder().decode(concatBytes(parts)); };
+    const stdout = text(1), stderr = text(2);
+    const out: Record<string, Uint8Array | null> = {};
+    for (const name of outputs) { try { out[name] = FS.readFile(`${dir}/${name}`, { encoding: 'binary' }) as Uint8Array; } catch { out[name] = null; } }
+    try { FS.chdir('/'); for (const name of FS.readdir(dir)) if (name !== '.' && name !== '..') FS.unlink(`${dir}/${name}`); } catch { /* ignore */ }
+    return { code, stdout, stderr, files: out };
+  }
+
+  /** The output devices compiled into the module (Ghostscript's `devicenames`), worked out once. The lean variant has bbox and nullpage only. */
+  devices(): string[] {
+    if (this.deviceList) return this.deviceList;
+    const r = this.runJob(['-q', '-dNODISPLAY', '-dNOPAUSE', '-dBATCH', '-dNOSAFER', '-c', 'devicenames { =only ( ) print } forall flush'], {}, []);
+    return (this.deviceList = r.stdout.trim().split(/\s+/).filter(Boolean).sort());
+  }
+  private deviceList?: string[];
+
   /** Run fn against the module; a trap marks it broken and becomes a Ghostscript fatal error. */
   private guard<T>(fallback: T, fn: () => T): T {
     if (this.broken) return fallback;
@@ -219,4 +256,11 @@ export function ghostscriptLoader(o: {
 /** Whether these options turn Ghostscript on: the option itself, or the `ghostscript` bundle in the list. */
 export function ghostscriptWanted(ghostscript: boolean | undefined, bundles: (string | { name: string })[]): boolean {
   return ghostscript ?? bundles.some((b) => (typeof b === 'string' ? b : b.name) === 'ghostscript');
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  let n = 0; for (const p of parts) n += p.length;
+  const out = new Uint8Array(n); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
 }
