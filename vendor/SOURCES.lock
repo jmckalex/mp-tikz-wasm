@@ -12,6 +12,17 @@ mirror https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2025/texlive-
 mirror https://texlive.info/historic/systems/texlive/2025/texlive-20250308-source.tar.xz
 mirror https://ftp.tug.org/texlive/historic/2025/texlive-20250308-source.tar.xz
 #
+# XeTeX's two libraries that TeX Live's source does not contain (TeX Live's
+# own builds take them from the system). scripts/extract-xetex-vendor.sh
+# downloads each `extra` line's file and extracts it into vendor/<name>.
+#   fontconfig: sha256 as published beside the tarball
+#     (fontconfig-2.18.4.tar.xz.sha256sum, release 2.18.4 on
+#     https://gitlab.freedesktop.org/fontconfig/fontconfig/-/releases/2.18.4)
+#   expat: sha256 as Homebrew's expat formula pins it (R_2_11_0 release,
+#     https://github.com/libexpat/libexpat/releases/tag/R_2_11_0, signed .asc beside it)
+extra fontconfig-2.18.4.tar.xz        95013637eff5f81d4871dd16cd098c273264c16d0f9f0b27cc43b81b2794bee3  https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.18.4/fontconfig-2.18.4.tar.xz
+extra expat-2.11.0.tar.xz             61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa  https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz
+#
 # Contents relied on:
 #   texk/web2c/mplibdir   MetaPost 2.11 (mplib)         -> mplib.wasm
 #   texk/web2c/pdftexdir  pdfTeX 1.40.27                -> tex.wasm

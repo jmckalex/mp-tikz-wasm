@@ -26,6 +26,14 @@ TEXINPUTS.luatex      = $TEXMFDOTDIR;$TEXMF/tex/{luatex,plain,generic,latex,}//
 TEXINPUTS.dviluatex   = $TEXMFDOTDIR;$TEXMF/tex/{luatex,plain,generic,latex,}//
 TEXINPUTS.lualatex    = $TEXMFDOTDIR;$TEXMF/tex/{lualatex,latex,luatex,generic,}//
 TEXINPUTS.dvilualatex = $TEXMFDOTDIR;$TEXMF/tex/{lualatex,latex,luatex,generic,}//
+% XeTeX (xetex.wasm, the opt-in xetex bundle) and xdvipdfmx, as in TeX Live
+TEXINPUTS.xetex       = $TEXMFDOTDIR;$TEXMF/tex/{xetex,plain,generic,latex,}//
+TEXINPUTS.xelatex     = $TEXMFDOTDIR;$TEXMF/tex/{xelatex,latex,xetex,generic,}//
+DVIPDFMXINPUTS = $TEXMF/dvipdfmx
+CMAPFONTS = $TEXMFDOTDIR;$TEXMF/fonts/cmap//
+SFDFONTS = $TEXMFDOTDIR;$TEXMF/fonts/sfd//
+FONTFEATURES = $TEXMFDOTDIR;$TEXMF/fonts/fea//
+FONTCIDMAPS = $TEXMFDOTDIR;$TEXMF/fonts/cid//
 LUAINPUTS.lualatex    = $TEXMFDOTDIR;$TEXMF/scripts/{$progname,$engine,}/{lua,}//;$TEXMF/tex/{lualatex,latex,luatex,generic,}//
 LUAINPUTS.dvilualatex = $TEXMFDOTDIR;$TEXMF/scripts/{$progname,$engine,}/{lua,}//;$TEXMF/tex/{lualatex,latex,luatex,generic,}//
 LUAINPUTS             = $TEXMFDOTDIR;$TEXMF/scripts/{$progname,$engine,}/{lua,}//;$TEXMF/tex/{luatex,plain,generic,latex,}//

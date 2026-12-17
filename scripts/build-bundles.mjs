@@ -62,8 +62,17 @@ const isLatexDoc = (p) => new RegExp(`^tex/latex/(${LATEX_DOC_LATEX})/`).test(p)
   || (p.startsWith('tex/generic/babel/') && p !== 'tex/generic/babel/hyphen.cfg' && p !== 'tex/generic/babel/luababel.def')
   || p === RUNTIME_LANGUAGE_DAT || p.startsWith('bibtex/') || p.startsWith('makeindex/')
   || /^fonts\/opentype\/public\/(ebgaramond|garamond-math)\//.test(p);
+// XeTeX (the opt-in `xetex` bundle): its formats and what xetex.wasm and xdvipdfmx.wasm
+// read at run time besides the TeX packages the other bundles carry -- TECkit mappings,
+// ICU's data, fontconfig's configuration, xdvipdfmx's configuration and the glyph lists
+// (build-texmf.sh). Ahead of core, which would otherwise claim fonts/map/ wholesale.
+// XeLaTeX's default fonts (TU-encoded Latin Modern) are the `opentype` bundle's.
+const isXeTeX = (p) => p === 'web2c/xetex.fmt' || p === 'web2c/xelatex.fmt' || /^tex\/(xetex|xelatex)\//.test(p)
+  || p.startsWith('fonts/misc/xetex/') || p.startsWith('fonts/map/glyphlist/') || p.startsWith('fonts/conf/')
+  || p.startsWith('dvipdfmx/') || p.startsWith('icu/');
 const RECIPES = [
   ['classico',   isClassico],
+  ['xetex',      isXeTeX],
   ['ghostscript', isPostScript],
   ['latex-doc',  isLatexDoc],
   ['core',       (p) => p.startsWith('web2c/texmf.cnf') || p.startsWith('metapost/') || p.startsWith('fonts/map/')],

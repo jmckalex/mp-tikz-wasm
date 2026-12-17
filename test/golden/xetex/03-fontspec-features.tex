@@ -1,0 +1,13 @@
+\documentclass{article}
+\usepackage{fontspec}
+\setmainfont{lmroman10-regular.otf}[BoldFont=lmroman10-bold.otf, ItalicFont=lmroman10-italic.otf, Ligatures=TeX]
+\newfontfamily\oldstyle{lmroman10-regular.otf}[Numbers=OldStyle]
+\newfontfamily\sans{lmsans10-regular.otf}[Scale=MatchLowercase]
+\newfontfamily\mono{lmmono10-regular.otf}
+\begin{document}
+Regular, \textbf{bold}, \textit{italic}. ``TeX ligatures'' --- and -- ok.
+{\oldstyle Old-style figures 1234567890.} Lining 1234567890.
+{\sans Sans serif scaled to match the lowercase.} {\mono Monospace 0Oo1lI.}
+{\addfontfeatures{LetterSpace=10}Letter spaced text.}
+\fontspec{lmroman10-regular.otf}[Color=FF0000] Red text.
+\end{document}

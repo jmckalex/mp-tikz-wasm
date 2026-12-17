@@ -1,0 +1,14 @@
+% golden: xetex
+\font\lm="[lmroman10-regular.otf]:mapping=tex-text" at 11pt
+\font\lmb="[lmroman10-bold.otf]:mapping=tex-text" at 14pt
+\font\onum="[lmroman10-regular.otf]:+onum" at 11pt
+\lmb Plain \XeTeXrevision\par
+\lm Plain XeTeX with an OpenType font by file name: ``quotes'' --- dashes -- ff fi fl ffi.
+Grüße, café, Æsop. \onum 0123456789 \lm 0123456789.
+\XeTeXinterchartokenstate=1
+\newXeTeXintercharclass\digits
+\XeTeXcharclass`0=\digits \XeTeXcharclass`1=\digits
+\XeTeXinterchartoks 0 \digits = {\kern2pt}
+\XeTeXinterchartoks \digits 0 = {\kern3pt}
+a0b1c and \the\XeTeXcountglyphs\lm\ glyphs.
+\bye

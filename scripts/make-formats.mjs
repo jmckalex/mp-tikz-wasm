@@ -1,12 +1,18 @@
 // make-formats.mjs — build plain.fmt, etex.fmt and latex.fmt with tex.wasm
-// itself (docs/03 §4.5), into build/texmf/web2c. Usage: node scripts/make-formats.mjs [texmfDir]
+// itself (docs/03 §4.5), into build/texmf/web2c. Usage: node scripts/make-formats.mjs [texmfDir] [--only=xetex,xelatex]
+// The LuaTeX formats are built by luatex.wasm, and xetex.fmt and xelatex.fmt by
+// xetex.wasm when dist/xetex.mjs exists (scripts/build-xetex-wasm.sh).
 import createTex from '../dist/tex.mjs';
 import createLuaTeX from '../dist/luatex.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const REPO = path.resolve(new URL('..', import.meta.url).pathname);
-const TEXMF = path.resolve(process.argv[2] ?? path.join(REPO, 'build/texmf'));
+const ARGS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const ONLY = process.argv.slice(2).find((a) => a.startsWith('--only='))?.slice(7).split(',');
+const TEXMF = path.resolve(ARGS[0] ?? path.join(REPO, 'build/texmf'));
+const XETEX = path.join(REPO, 'dist/xetex.mjs');
+const createXeTeX = fs.existsSync(XETEX) ? (await import(XETEX)).default : null;
 const WORK = fs.mkdtempSync(path.join(REPO, 'build', 'fmt-'));
 // The formats load US English only. The tree's language.dat lists every language the
 // latex-doc bundle has patterns for (LuaLaTeX's babel loads them when a document asks), so
@@ -18,10 +24,13 @@ if (fs.existsSync(FORMAT_CONFIG)) for (const f of fs.readdirSync(FORMAT_CONFIG))
 async function runTex(args, engine = 'pdftex') {
   const out = [];
   let exitCode = -1;
-  const M = await (engine === 'luatex' ? createLuaTeX : createTex)({
+  const M = await (engine === 'luatex' ? createLuaTeX : engine === 'xetex' ? createXeTeX : createTex)({
     print: (s) => out.push(s), printErr: (s) => out.push(s),
     noInitialRun: true, thisProgram: `/bin/${engine}`,
-    preRun: [(M) => { M.ENV.TEXMFCNF = '/texmf/web2c'; M.ENV.SOURCE_DATE_EPOCH = '1735689600'; M.ENV.FORCE_SOURCE_DATE = '1'; }],
+    preRun: [(M) => {
+      M.ENV.TEXMFCNF = '/texmf/web2c'; M.ENV.SOURCE_DATE_EPOCH = '1735689600'; M.ENV.FORCE_SOURCE_DATE = '1';
+      if (engine === 'xetex') { M.ENV.FONTCONFIG_FILE = '/texmf/fonts/conf/fonts.conf'; M.ENV.ICU_DATA = '/texmf/icu'; }
+    }],
     onExit: (code) => { exitCode = code; },
   });
   try { M.FS.mkdir('/bin'); } catch {}
@@ -49,9 +58,15 @@ const FORMATS = [
   // LuaTeX in DVI mode (TeX Live's dviluatex / dvilualatex), built by luatex.wasm
   { name: 'dviluatex', engine: 'luatex', args: ['-ini', '-jobname=dviluatex', '-progname=dviluatex', '-interaction=nonstopmode', 'dviluatex.ini'] },
   { name: 'dvilualatex', engine: 'luatex', args: ['-ini', '-jobname=dvilualatex', '-progname=dvilualatex', '-interaction=nonstopmode', 'dvilualatex.ini'] },
+  // XeTeX, as TeX Live's fmtutil.cnf builds them (no tcx: XeTeX reads and writes UTF-8)
+  ...(createXeTeX ? [
+    { name: 'xetex', engine: 'xetex', args: ['-ini', '-etex', '-jobname=xetex', '-progname=xetex', '-interaction=nonstopmode', 'xetex.ini'] },
+    { name: 'xelatex', engine: 'xetex', args: ['-ini', '-etex', '-jobname=xelatex', '-progname=xelatex', '-interaction=nonstopmode', 'xelatex.ini'] },
+  ] : []),
 ];
 let failed = 0;
 for (const f of FORMATS) {
+  if (ONLY && !ONLY.includes(f.name)) continue;
   const t0 = performance.now();
   if (f.after) fs.copyFileSync(path.join(TEXMF, 'web2c', `${f.after}.fmt`), path.join(WORK, `${f.after}.fmt`));   // &latex resolves via TEXFORMATS (. first)
   const r = await runTex(f.args, f.engine);

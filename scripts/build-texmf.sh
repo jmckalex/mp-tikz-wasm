@@ -368,6 +368,23 @@ for d in metaobj featpost mcf2graph metauml cmarrows roundrect shapes splines mp
 done
 # the TeX-side helper that mpost uses for btex (needed by mfplain? no) — nothing else
 
+# --- XeTeX and xdvipdfmx (the opt-in `xetex` bundle) ---------------------------
+# xetex.fmt and xelatex.fmt are built by make-formats.mjs with xetex.wasm. At run
+# time XeTeX also reads TECkit mappings (fonts/misc/xetex/fontmapping: tex-text.tec
+# is what Ligatures=TeX and the kernel's TU fd files ask for), ICU's data
+# (icu/icudt76l.dat, from the native ICU build of scripts/native-xetex.sh: line
+# breaking and \XeTeXinputencoding read it), and fontconfig's configuration
+# (fonts/conf/fonts.conf, bundles/fonts.conf). xdvipdfmx reads dvipdfmx/dvipdfmx.cfg
+# and, for Type 1 fonts, the Adobe glyph lists. All of it is claimed by the
+# `xetex` bundle (build-bundles.mjs), which no default bundle list includes.
+for d in fonts/misc/xetex/fontmapping/base dvipdfmx fonts/map/glyphlist; do
+  [ -d "$TEXMF/$d" ] && mkdir -p "$OUT/$d" && cp -R "$TEXMF/$d/." "$OUT/$d/"
+done
+mkdir -p "$OUT/fonts/conf" && cp "$REPO/bundles/fonts.conf" "$OUT/fonts/conf/fonts.conf"
+ICUDAT="$REPO/vendor/native-xetex/libs/icu/icu-build/data/out/tmp/icudt76l.dat"
+if [ -f "$ICUDAT" ]; then mkdir -p "$OUT/icu" && cp "$ICUDAT" "$OUT/icu/"
+else echo "  warning: no ICU data ($ICUDAT); run scripts/native-xetex.sh, or XeTeX's line breaking will fail" >&2; fi
+
 # --- ls-R database for kpathsea ------------------------------------------------
 (cd "$OUT" && {
   echo "% ls-R -- filename database for kpathsea; do not change this line."
