@@ -13,8 +13,10 @@
 # tf_dvips_finish, for a host that snapshots the instance after the start-up
 # (TeXforge). exit() is wrapped (-Wl,--wrap=exit) so that those two return a
 # status instead of ending the instance; main()'s exit is unchanged.
-# DVIPS_MUTANT=no-guard builds the gate's mutant (-DTF_DVIPS_NO_GUARD) into
-# build/dvips/mutant instead of dist.
+# DVIPS_MUTANT builds one of the gate's mutants (scripts/golden-dvips-prepare.mjs)
+# instead of dist: no-guard (-DTF_DVIPS_NO_GUARD) into build/dvips/mutant;
+# no-fflush, tf_dvips_finish without its fflush(NULL) after a job (the line is
+# deleted from the patched copy), into build/dvips/mutant-fflush.
 #
 # dvips starts processes in three places, none of which a module may do:
 # system() for backtick specials (refused anyway at dvips's default -R1),
@@ -35,9 +37,11 @@ OUT="$REPO/build/dvips"
 OBJ="$OUT/obj/${OPT#-}"
 DIST="$REPO/dist"
 TFDEFS="-DTF_DVIPS_ENTRY_POINTS"
+PL="$OUT/patched"
 case "${DVIPS_MUTANT:-}" in
   "") ;;
   no-guard) TFDEFS="$TFDEFS -DTF_DVIPS_NO_GUARD"; OBJ="$OBJ-no-guard"; DIST="$OUT/mutant";;
+  no-fflush) OBJ="$OBJ-no-fflush"; DIST="$OUT/mutant-fflush"; PL="$OUT/patched-no-fflush";;
   *) echo "error: unknown DVIPS_MUTANT=$DVIPS_MUTANT" >&2; exit 1;;
 esac
 DVK="$TL/texk/dvipsk"
@@ -72,13 +76,18 @@ DVIPS="bbox bitmapenc color dopage dosection dospecial download dpicheck drawPS 
 # ---- source patches: patches/dvips/*.patch are applied to copies under
 # $OUT/patched (the vendored tree is never modified); a source that has a
 # patched copy is compiled from the copy, under its own object name.
-PL="$OUT/patched"; rm -rf "$PL"; mkdir -p "$PL"
+rm -rf "$PL"; mkdir -p "$PL"
 for p in "$REPO"/patches/dvips/*.patch; do
   for f in $(sed -n 's|^+++ b/\([^[:space:]]*\).*|\1|p' "$p"); do
     [ -f "$PL/$f" ] || cp "$DVK/$f" "$PL/$f"
   done
   patch -s -p1 -d "$PL" < "$p"
 done
+if [ "${DVIPS_MUTANT:-}" = no-fflush ]; then
+  FF='^   fflush((FILE \*)NULL);   /\* as exit() would \*/$'
+  [ "$(grep -c "$FF" "$PL/dvips.c")" = 1 ] || { echo "error: no-fflush: the line is not in dvips.c once" >&2; exit 1; }
+  grep -v "$FF" "$PL/dvips.c" > "$PL/dvips.c.tmp" && mv "$PL/dvips.c.tmp" "$PL/dvips.c"
+fi
 dvsrc() { if [ -f "$PL/$1.c" ]; then echo "$PL/$1.c"; else echo "$DVK/$1.c"; fi; }
 
 SRCS=()

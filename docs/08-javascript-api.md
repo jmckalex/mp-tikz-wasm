@@ -671,8 +671,12 @@ complete in itself, so an option whose value is a separate word has both words
 in the same call. finish's argv[0] is not used; `%DVIPSCommandLine` shows
 prepare's argv followed by finish's argv[1..], the command line a fresh dvips
 would have had. An `exit()` inside either function comes back to it as its
-status: the runtime neither exits nor aborts (no `onExit`, no `quit`), and the
-standard streams stay open.
+status, the argument as dvips gave it (writet1's `exit(-1)` on a broken Type 1
+font returns -1, which a shell shows as 255; `callMain` returns -1 too): the
+runtime neither exits nor aborts (no `onExit`, no `quit`), and the standard
+streams stay open. A job that fails after it began writing leaves the partial
+PostScript a native dvips leaves, since finish flushes every stream, as
+`exit()` would.
 
 Status 64 (`EX_USAGE`, with a line `dvips: ! …` on stderr saying why) means
 misuse, and no job ran:
@@ -718,18 +722,22 @@ job from one snapshot (every page and the whole document, forwards, backwards
 and shuffled; session options such as `-D 300 -mode cx`, `-D 1200`, `-t a4 -q
 -h … -Ppdf`) has the status, terminal output and PostScript, byte for byte, of
 a fresh `main()` on the whole command line. After a failed job (a missing or
-truncated DVI file, a corrupt PK font, a refused option) the stack pointer is
-back, the runtime has neither exited nor aborted, the current folder is the
-same and the next job is the fresh one. It checks every refusal above, the
-descriptors left after prepare (0 to 2) and after each job, memory grown past
-the snapshot (zeroed and not), and fonts added after prepare. Skipping the
+truncated DVI file, a corrupt PK font, a refused option, and a Type 1 font cut
+in half, which fails mid-run, in the middle of downloading it: its partial
+PostScript, 31,407 bytes, is fresh `main()`'s and native dvips's) the stack
+pointer is back, the runtime has neither exited nor aborted, the current folder
+is the same and the next job is the fresh one. It checks every refusal above,
+the descriptors left after prepare (0 to 2) and after each job, memory grown
+past the snapshot (zeroed and not), and fonts added after prepare. Skipping the
 restore gives 64 (the guard); the build without the guard
 (`DVIPS_MUTANT=no-guard scripts/build-dvips-wasm.sh`, into
 `build/dvips/mutant`) then fails ("Second input filename (doc.dvi)
 specified"), and `--mutant=no-restore` or `--mutant=no-restore-unguarded`
-makes the gate fail. Last, `main()` through `callMain` in the shipped
-`dvips.wasm` and in this one gives the same status, output and bytes on every
-page and on the error cases.
+makes the gate fail; so does `--mutant=no-fflush`, the build whose finish does
+not flush after a job (`DVIPS_MUTANT=no-fflush`, into
+`build/dvips/mutant-fflush`), on the mid-run case. Last, `main()` through
+`callMain` in the shipped `dvips.wasm` and in this one gives the same status,
+output and bytes on every page and on the error cases.
 
 ### 4.7 Metafont and GFtoPK: bitmap fonts from Metafont sources
 

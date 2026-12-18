@@ -513,15 +513,17 @@ copy under `build/dvips/patched` and exports the two functions with
 gate's mutant into `build/dvips/mutant`. `dist/dvips.wasm` is now 276,697 bytes
 (`e71b3a4c…a001`, reproduced by a clean rebuild; it was 272,037, `ada80dd7…`);
 `dvips.mjs` is `e3f5bc2f…ec7e`. The gate, `npm run test:golden:dvips-prepare`
-(`scripts/golden-dvips-prepare.mjs`), 1440 checks: G1-G2 every page and the
+(`scripts/golden-dvips-prepare.mjs`), 1456 checks: G1-G2 every page and the
 whole document from one snapshot, in three orders, against a fresh `main()`,
 byte for byte, with TeX Live's tree and with the bundles; G3 failures then a
-good job; G4 session options; G5 every refusal; G6 descriptors, the stack
+good job (one mid-run: a Type 1 font cut in half, whose partial PostScript must
+be fresh `main()`'s and native dvips's); G4 session options; G5 every refusal; G6 descriptors, the stack
 pointer, memory growth; G7 the guard and the mutant; G8 fonts added after
 prepare (PK under `TEXMFHOME` and `TEXMFVAR`, TFM, VF, in new folders); G9 the
 speed (TeX Live's tree: 233 ms fresh against 7.6 ms restore + finish, a 33.3 MB
 snapshot); G10 `main()` of the shipped and the new `dvips.wasm`, equal on 37
-runs. `--mutant=no-restore` and `--mutant=no-restore-unguarded` make it fail.
+runs. `--mutant=no-restore`, `--mutant=no-restore-unguarded` and
+`--mutant=no-fflush` (finish without its fflush; `DVIPS_MUTANT=no-fflush`) make it fail.
 `npm run test:golden:dvips` 8/8 (gates 1 to 5b) and `npm test` pass with the
 new module (`npm test`'s texmfDir tests need `build/texmf`). `dvips()` is
 unchanged. Not done: CI, a release, TeXforge's side.

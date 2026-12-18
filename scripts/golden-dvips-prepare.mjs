@@ -1,5 +1,5 @@
 // golden-dvips-prepare.mjs — the gate of dvips.wasm's split entry points, tf_dvips_prepare and
-// tf_dvips_finish (patches/dvips/0001-prepare-finish-entry-points.patch; docs/09 §dvips gives the
+// tf_dvips_finish (patches/dvips/0001-prepare-finish-entry-points.patch; docs/08 §4.6 gives the
 // host protocol). A host prepares one instance, snapshots its linear memory and stack pointer, and
 // puts both back before every job; each job must then give what a fresh dvips gives.
 //
@@ -13,7 +13,10 @@
 //   G1  every page of every test/golden/dvips case and the whole document, from one snapshot (T, B)
 //   G2  the pages forwards, backwards and shuffled, from one snapshot (T)
 //   G3  a failing job, then a good one: a missing DVI, a truncated DVI, a corrupt PK font, a
-//       refused option. The failure matches fresh main's (status, output, partial PostScript); after
+//       refused option, and one that fails mid-run, a truncated Type 1 font that writet1 gives up
+//       on while downloading it, after the prologue (its partial PostScript is checked against
+//       fresh main's and native dvips's; this is what finish's fflush is for). The failure
+//       matches fresh main's (status, output, partial PostScript); after
 //       it: the stack pointer is back, the runtime neither exited nor aborted (no onExit, no quit,
 //       nothing thrown), FS.cwd() is unchanged, stdin/stdout/stderr are open; leftover descriptors
 //       are listed and closed (step 5); the good job matches fresh main.
@@ -35,9 +38,10 @@
 //   G10 main() unchanged: the shipped dvips.wasm (build/dvips/old, ada80dd7) and this one, through
 //       callMain, on every case and page and on error cases: the same status, output and bytes
 //
-//   node scripts/golden-dvips-prepare.mjs [--mutant=no-restore|--mutant=no-restore-unguarded] [case...]
+//   node scripts/golden-dvips-prepare.mjs [--mutant=no-restore|no-restore-unguarded|no-fflush] [case...]
 // With a mutant the gate must FAIL: no-restore skips the restore between jobs, and
-// no-restore-unguarded does that with the no-guard build.
+// no-restore-unguarded does that with the no-guard build; no-fflush runs everything on the build
+// whose finish does not fflush after a job (DVIPS_MUTANT=no-fflush, build/dvips/mutant-fflush).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -47,15 +51,16 @@ const CASES = path.join(REPO, 'test/golden/dvips');
 const OUT = path.join(REPO, 'test/golden/_out/dvips-prepare');
 const EPOCH = '1735689600';
 const mutant = (process.argv.find((a) => a.startsWith('--mutant=')) ?? '').slice('--mutant='.length);
-if (mutant && !['no-restore', 'no-restore-unguarded'].includes(mutant)) { console.error(`error: unknown --mutant=${mutant}`); process.exit(2); }
+if (mutant && !['no-restore', 'no-restore-unguarded', 'no-fflush'].includes(mutant)) { console.error(`error: unknown --mutant=${mutant}`); process.exit(2); }
 const only = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 
 const TLROOT = path.resolve(execFileSync('kpsewhich', ['-var-value', 'SELFAUTOPARENT'], { encoding: 'utf8' }).trim());
 const TLBIN = path.join(TLROOT, 'bin', fs.readdirSync(path.join(TLROOT, 'bin'))[0]);
 const TLDVIPS = path.join(TLBIN, 'dvips');
-const NEW = path.join(REPO, 'dist/dvips.mjs'), OLD = path.join(REPO, 'build/dvips/old/dvips.mjs'), MUT = path.join(REPO, 'build/dvips/mutant/dvips.mjs');
+const restoreMutant = mutant.startsWith('no-restore');
+const NEW = path.join(REPO, mutant === 'no-fflush' ? 'build/dvips/mutant-fflush/dvips.mjs' : 'dist/dvips.mjs'), OLD = path.join(REPO, 'build/dvips/old/dvips.mjs'), MUT = path.join(REPO, 'build/dvips/mutant/dvips.mjs');
 for (const f of [NEW, OLD, MUT, path.join(REPO, 'dist/index.js'), path.join(REPO, 'dist/dvi-pages.js')])
-  if (!fs.existsSync(f)) { console.error(`error: ${f} is missing (scripts/build-dvips-wasm.sh; DVIPS_MUTANT=no-guard for the mutant; build/dvips/old holds the shipped dvips.{mjs,wasm})`); process.exit(2); }
+  if (!fs.existsSync(f)) { console.error(`error: ${f} is missing (scripts/build-dvips-wasm.sh; DVIPS_MUTANT=no-guard or no-fflush for the mutants; build/dvips/old holds the shipped dvips.{mjs,wasm})`); process.exit(2); }
 const { DviPages } = await import(path.join(REPO, 'dist/dvi-pages.js'));
 const { MetaPost, DEFAULT_BUNDLES } = await import(path.join(REPO, 'dist/index.js'));
 
@@ -106,7 +111,7 @@ function takeFile(cfg, M, name, keep = false) {
   try { const b = Buffer.from(M.FS.readFile(p, { encoding: 'binary' })); M.FS.unlink(p); return b; } catch { return null; }
 }
 
-// ---- the host protocol (docs/09: steps 1-5) -----------------------------------------------
+// ---- the host protocol (docs/08 §4.6: steps 1-5) -------------------------------------------
 class Split {
   static async create(fac, cfg, captured) {
     const s = new Split();
@@ -151,7 +156,7 @@ class Split {
     return closed;
   }
   finish(args, outFile, { restore = true, zero = true } = {}) {
-    const skip = !restore || (mutant && this.restores > 0);       // a mutant skips every restore but the first
+    const skip = !restore || (restoreMutant && this.restores > 0); // the mutant skips every restore but the first
     const t0 = now();
     if (!skip) this.restore({ zero });
     const tr = now() - t0;
@@ -259,7 +264,7 @@ for (const c of corpus) {
 if (tStats.length) console.log(`  G1 (T) jobs (case/page status bytes split/fresh time): ${tStats.join('; ')}`);
 
 // ---- G6: memory grown after the snapshot, then put back -------------------------------------
-if (corpus.length && !mutant) {
+if (corpus.length && !restoreMutant) {
   const c = corpus.find((x) => x.name.includes('05')) ?? corpus[0];
   const s = await Split.create(NEWF, cfgT(c.dir));
   s.prepare([TLDVIPS]);
@@ -276,7 +281,7 @@ if (corpus.length && !mutant) {
 }
 
 // ---- G3 failures, G5 refusals, G4 session options, G7 mutants (T) --------------------------
-if (corpus.length && !mutant) {
+if (corpus.length && !restoreMutant) {
   const c = corpus.find((x) => x.pages > 1) ?? corpus[0];
   const half = c.dvi.subarray(0, c.dvi.length >> 1);
   fs.writeFileSync(path.join(c.dir, 'trunc.dvi'), half);
@@ -410,7 +415,7 @@ if (corpus.length && !mutant) {
 // mf-nowin and gftopk), found by their PK; gateps is a PostScript font from a map file prepare
 // reads (-u +gate.map), found by its TFM (missing, dvips says it uses cmr10.tfm instead); gatevf
 // is a virtual font (a copy of Times's ptmr7t), found by its VF.
-if (!mutant) {
+if (!restoreMutant) {
   console.log('G8 fonts added after prepare');
   const g = path.join(OUT, 'g8'), texd = path.join(OUT, 'g8-tex'), mfd = path.join(OUT, 'g8-mf');
   for (const d of [g, texd, mfd, path.join(g, 'home'), path.join(g, 'tree/home'), path.join(g, 'tree/var')]) fs.mkdirSync(d, { recursive: true });
@@ -418,16 +423,21 @@ if (!mutant) {
   run('gftopk', ['cmr10.600gf', 'cmr10.600pk'], mfd, tlEnv(mfd));
   const pk = read(path.join(mfd, 'cmr10.600pk'));
   const kpse = (f) => fs.readFileSync(execFileSync('kpsewhich', [f], { encoding: 'utf8' }).trim());
-  const tfm = kpse('cmr10.tfm'), vfTfm = kpse('ptmr7t.tfm'), vf = kpse('ptmr7t.vf');
+  const tfm = kpse('cmr10.tfm'), vfTfm = kpse('ptmr7t.tfm'), vf = kpse('ptmr7t.vf'), t1Tfm = kpse('cmr12.tfm');
   check(!!pk, 'G8: TeX Live mf-nowin/gftopk made no cmr10.600pk');
-  const fonts = { gatepk: tfm, gatevar: tfm, gateps: tfm, gatevf: vfTfm, gatebad: tfm };
+  const fonts = { gatepk: tfm, gatevar: tfm, gateps: tfm, gatevf: vfTfm, gatebad: tfm, gatet1: t1Tfm };
   for (const [n, t] of Object.entries(fonts)) {
     fs.writeFileSync(path.join(texd, `${n}.tfm`), t);
     fs.writeFileSync(path.join(texd, `${n}.tex`), `\\font\\a=${n} \\a Hello, world.\\par\n\\bye\n`);
     run('tex', ['-interaction=nonstopmode', `${n}.tex`], texd, tlEnv(texd));
     fs.copyFileSync(path.join(texd, `${n}.dvi`), path.join(g, `${n}.dvi`));
   }
-  fs.writeFileSync(path.join(g, 'gate.map'), 'gateps CMR10 <cmr10.pfb\n');
+  fs.writeFileSync(path.join(g, 'gate.map'), 'gateps CMR10 <cmr10.pfb\ngatet1 CMR12 <gatet1.pfb\n');
+  // G3 mid-run: gatet1 is cmr12, its TFM and its Type 1 font cut in half in the job's folder from
+  // the start (a PostScript name of its own: dvips downloads one file per name)
+  const pfb = kpse('cmr12.pfb');
+  fs.writeFileSync(path.join(g, 'gatet1.tfm'), t1Tfm);
+  fs.writeFileSync(path.join(g, 'gatet1.pfb'), pfb.subarray(0, pfb.length >> 1));
   // the corrupt font exists before prepare (G3); the others appear after it
   const home = path.join(g, 'tree/home'), vard = path.join(g, 'tree/var');
   fs.mkdirSync(path.join(home, 'fonts/pk/ljfour/public/bad'), { recursive: true });
@@ -449,6 +459,23 @@ if (!mutant) {
   const before = {};
   for (const n of names) before[n] = await job(n, 'before its file exists');
   const bad = await job('gatebad', '(G3: a corrupt PK, half its bytes)');
+  {
+    // fails mid-run: the prologue is written, then writet1 stops in the middle of the font (exit(-1))
+    const mid = await job('gatet1', '(G3: a truncated Type 1 font, fails mid-run)');
+    // native dvips, the same command line (the output name is in %DVIPSCommandLine)
+    const nat = run(TLDVIPS, [...session, '-o', 'gatet1.ps', 'gatet1.dvi'], g,
+      { ...tlEnv(g), TEXMFHOME: path.join(g, 'tree/home'), TEXMFVAR: path.join(g, 'tree/var') });
+    const natPs = read(path.join(g, 'gatet1.ps'));
+    fs.rmSync(path.join(g, 'gatet1.ps'), { force: true });
+    const ps = mid.f.out?.toString('latin1') ?? '';
+    check(mid.f.code !== 0 && ps.length > 0 && ps.includes('%%BeginProcSet: tex.pro') && !ps.includes('%%Trailer'),
+      `G3 mid-run: fresh main did not fail mid-run (status ${mid.f.code}, ${ps.length} bytes)`);
+    check(same(mid.r.out, natPs) && (nat.code & 255) === (mid.f.code & 255),
+      `G3 mid-run: not native dvips's partial PostScript (native status ${nat.code}, ${natPs?.length ?? 'no'} bytes; wasm ${mid.r.out?.length ?? 'no'})`);
+    check(mid.r.spBack && mid.r.spBase && !mid.r.exited && !mid.r.threw && mid.r.cwdSame && mid.r.stdio, 'G3 mid-run: the instance is not intact');
+    console.log(`  G3 mid-run (truncated Type 1): status ${mid.r.code} (fresh ${mid.f.code}, native ${nat.code}); partial PostScript ${mid.r.out?.length ?? 'none'} bytes, ${same(mid.r.out, mid.f.out) ? 'equal to' : 'DIFFERENT from'} fresh main's ${mid.f.out?.length}, ${same(mid.r.out, natPs) ? 'equal to' : 'DIFFERENT from'} native's ${natPs?.length}; left open then closed: ${mid.r.leftNames.join('; ') || 'none'}; terminal: ${mid.r.term.split('\n').filter(Boolean).slice(-2).join(' | ')}`);
+    compare('G3 mid-run, then gatepk', s.finish([TLDVIPS, '-o', 'gatepk.ps', 'gatepk.dvi'], 'gatepk.ps'), before.gatepk.f);
+  }
   console.log(`  G3 corrupt PK: status ${bad.r.code}, PostScript ${bad.r.out ? `${bad.r.out.length} bytes (partial)` : 'none'}, left open then closed: ${bad.r.leftNames.join('; ') || 'none'}; terminal: ${bad.r.term.split('\n').slice(-1).join('')}`);
   check(bad.f.code !== 0, 'G3 corrupt PK: fresh main did not fail');
   check(bad.r.spBack && bad.r.spBase && !bad.r.exited && !bad.r.threw && bad.r.cwdSame && bad.r.stdio, 'G3 corrupt PK: the instance is not intact');
@@ -518,7 +545,7 @@ if (corpus.length) {
 }
 
 // ---- G10: main() unchanged, the shipped dvips.wasm against this one ---------------------------
-if (corpus.length && !mutant) {
+if (corpus.length && !restoreMutant) {
   console.log('G10 main(): shipped dvips.wasm (ada80dd7) against this one, through callMain');
   const c0 = corpus.find((x) => x.pages > 1) ?? corpus[0];
   fs.writeFileSync(path.join(c0.dir, 'hdr.tex'), '\\documentclass{article}\\begin{document}x\\special{header=nosuch.pro}\\end{document}\n');
