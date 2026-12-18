@@ -167,7 +167,7 @@ Keep every patch in `patches/NNNN-name.patch`, applied by
 `scripts/apply-patches.sh`, each with a header comment giving *rationale* and
 *what would break upstream if it were merged*.
 
-Three more patch directories grew later, with the same rule (the vendored or
+Four more patch directories grew later, with the same rule (the vendored or
 installed copy is never modified; a patched copy is what gets built or
 bundled): `patches/luatex/` for the LuaTeX C sources, applied by
 `scripts/build-luatex-wasm.sh` (docs/14 §14); `patches/texmf/` for the
@@ -177,8 +177,12 @@ and `patches/dvisvgm/` for dvisvgm's C++ sources, applied by
 `scripts/build-dvisvgm-wasm.sh` to a copy of the whole `src/` directory, since
 its sources include their headers with quotes and a patched header has to sit
 beside them (docs/14 §15: the faces of a TrueType Collection; §17: `DLLoader`
-asking the Ghostscript bridge instead of `dlopen`).
-The README's "Patches to upstream" tables list all four sets.
+asking the Ghostscript bridge instead of `dlopen`); and `patches/dvips/` for
+dvips's `dvips.c`, applied by `scripts/build-dvips-wasm.sh` to a copy under
+`build/dvips/patched` (docs/08 §4.6: `tf_dvips_prepare` and `tf_dvips_finish`,
+the start-up and the job apart, for a host that snapshots memory between
+them).
+The README's "Patches to upstream" tables list all five sets.
 
 ### 5.1 `0001-mpxout-expose-mpto.patch` (required)
 

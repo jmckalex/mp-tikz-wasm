@@ -632,6 +632,105 @@ variable, length and all (`LANG` `C.UTF-8` or `zh_Hant_TW.UTF-8`, a 4 KB variabl
 more), through `modules.ghostscriptPdf`, and requires the same bytes. So
 `ps2pdf()` sets no environment of its own.
 
+**Prepare once, finish per page: the host protocol.** A host that drives
+`dvips.wasm` itself, as TeXforge does for its live preview, can skip dvips's
+start-up on every page. `dvips.wasm` exports two functions besides `main`,
+from `patches/dvips/0001-prepare-finish-entry-points.patch`:
+`_tf_dvips_prepare(argc, argv)` runs dvips's start-up (kpathsea and
+`texmf.cnf`, the ls-R databases, `config.ps`, `.dvipsrc`, `config.$PRINTER`,
+`psfonts.map`) and returns; `_tf_dvips_finish(argc, argv)` runs one job on that
+state. `main()` is the same code in the same order, and `dvips()` is unchanged:
+it still runs `main()` in a fresh instance per call. This is the contract a host
+codes against:
+
+1. Instantiate `dvips.mjs` with `noInitialRun: true`, the session's environment
+   (set in `preRun`) and its files (the texmf tree, mounts), and `FS.chdir` to
+   the folder the jobs run in. dvips writes the DVI file's path (the current
+   folder and the name) into the PostScript, so keep this folder; nothing in a
+   job changes it.
+2. Call `_tf_dvips_prepare` once, with argv in the module's memory as
+   `callMain` builds it (the strings and the pointer array on the stack through
+   `stackAlloc`, a null after the last pointer; `stackRestore` afterwards).
+   0 means the instance is ready. Anything else means it is not: report the
+   output, and use a new instance.
+3. Take the snapshot: `HEAPU8.slice()` and `stackSave()`.
+4. Before every job, put both back. If memory has grown since the snapshot
+   (`HEAPU8.length` is larger; re-read `Module.HEAPU8`, since growth replaces
+   the view), zero the bytes past the snapshot's length; then
+   `HEAPU8.set(snapshot)` and `stackRestore(sp)`. Write the DVI file, call
+   `_tf_dvips_finish`, and read its status and the output file.
+5. After every job, failed or not, close every stream above descriptor 2
+   (`FS.streams`, `FS.close`). A successful job leaves none (finish closes the
+   DVI file and kpathsea's `missfont.log`); a failed one can leave the file it
+   was reading open (a corrupt PK font, say).
+
+The options split between the two. prepare takes the session's options, every
+option but the per-job ones; finish takes only the per-job ones: `-p`, `-pp`,
+`-l` (not `-landscaperotate`), `-o`, and the DVI file's name. Each word must be
+complete in itself, so an option whose value is a separate word has both words
+in the same call. finish's argv[0] is not used; `%DVIPSCommandLine` shows
+prepare's argv followed by finish's argv[1..], the command line a fresh dvips
+would have had. An `exit()` inside either function comes back to it as its
+status: the runtime neither exits nor aborts (no `onExit`, no `quit`), and the
+standard streams stay open.
+
+Status 64 (`EX_USAGE`, with a line `dvips: ! …` on stderr saying why) means
+misuse, and no job ran:
+
+- an option in the wrong function, or a file name given to prepare;
+- finish before prepare, after a prepare that failed, or on memory a finish has
+  already used (the snapshot was not put back);
+- output to standard output (`-o -`, or filter mode `-f` without `-o`), which
+  the end of a job would close;
+- input from standard input: prepare with `--` (dvips would ask for options on
+  stdin), or finish in filter mode with no DVI name;
+- `-o` in finish when `PRINTER` is set: prepare read `config.$PRINTER`, which a
+  fresh `dvips -o` skips (without `-o` the job is the fresh one);
+- `TEXMFLOG` set (prepare): kpathsea opens that log at its first search and
+  keeps it open, which a snapshot cannot hold, so prepare closes it, refuses
+  ("`TEXMFLOG is set: unset it`") and leaves the instance unprepared. TeX Live
+  leaves it unset.
+
+What prepare read is fixed for the instance: `texmf.cnf`, the ls-R files,
+`config.ps`, `.dvipsrc`, `config.$PRINTER`, `psfonts.map` and the maps given to
+prepare, and the environment. Change any of them and prepare a new instance.
+Fonts (TFM, VF, PK), headers and figures are looked up during each finish, so
+one added after prepare is found as a fresh dvips finds it, also in a new
+folder of a tree with no ls-R (measured: a PK under `TEXMFHOME` and under
+`TEXMFVAR`, where `mktexpk` puts the PKs it makes, a TFM and a VF, each in a
+folder made after prepare). One caveat: kpathsea lists a path element's `//`
+subfolders the first time it searches it and keeps the list, and prepare
+searches the `TEXCONFIG` and `TEXFONTMAPS` paths, so a folder that is on one of
+those keeps prepare's listing. Do not add files to those folders during a
+session; prepare again instead.
+
+Speed (Node 23.10, Apple M4 Max, under `nice` with other builds running; the
+median of 28 jobs, the whole document and every page of the eight gate cases):
+reading TeX Live's own tree (a 4 MB ls-R, a 5.5 MB `psfonts.map`), a fresh
+dvips took 233 ms a job and restore + finish 7.6 ms, of which the restore was
+0.5 ms, for a 33.3 MB snapshot. Through the bundles, whose start-up is small,
+a fresh `dvips()` call took 3.5 ms and restore + finish 1.2 ms (restore 0.2 ms,
+snapshot 16.0 MB).
+
+`scripts/golden-dvips-prepare.mjs` (`npm run test:golden:dvips-prepare`) is the
+gate, on the same eight cases, with TeX Live's tree and with the bundles. Every
+job from one snapshot (every page and the whole document, forwards, backwards
+and shuffled; session options such as `-D 300 -mode cx`, `-D 1200`, `-t a4 -q
+-h … -Ppdf`) has the status, terminal output and PostScript, byte for byte, of
+a fresh `main()` on the whole command line. After a failed job (a missing or
+truncated DVI file, a corrupt PK font, a refused option) the stack pointer is
+back, the runtime has neither exited nor aborted, the current folder is the
+same and the next job is the fresh one. It checks every refusal above, the
+descriptors left after prepare (0 to 2) and after each job, memory grown past
+the snapshot (zeroed and not), and fonts added after prepare. Skipping the
+restore gives 64 (the guard); the build without the guard
+(`DVIPS_MUTANT=no-guard scripts/build-dvips-wasm.sh`, into
+`build/dvips/mutant`) then fails ("Second input filename (doc.dvi)
+specified"), and `--mutant=no-restore` or `--mutant=no-restore-unguarded`
+makes the gate fail. Last, `main()` through `callMain` in the shipped
+`dvips.wasm` and in this one gives the same status, output and bytes on every
+page and on the error cases.
+
 ### 4.7 Metafont and GFtoPK: bitmap fonts from Metafont sources
 
 `metafont()`, `gftopk()` and `makePk()` run Metafont (`mf.wasm`: TeX Live 2025's

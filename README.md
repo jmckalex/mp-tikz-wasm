@@ -688,6 +688,13 @@ Two patches apply to dvisvgm, in `patches/dvisvgm/` (applied by
 | dvisvgm 0001 | `Font.cpp`, `Font.hpp`, `FontManager.cpp` | **upstream defect:** a native font was keyed by file path and style, not by face index, so every face of a TrueType Collection (`.ttc`) after the first was taken for a copy of it: in paths mode their glyphs were drawn from the first face's outlines, and with `fonts: 'woff2'` they shared one `@font-face`. luaotfload writes the index into the DVI and dvisvgm reads it; the key now includes it. Unchanged in upstream dvisvgm 3.6.1. Other fonts always have index 0, so their SVG has the same content as before (the order of glyph definitions, which follows heap addresses, can move) |
 | dvisvgm 0002 | `DLLoader.hpp`, `DLLoader.cpp` | **wasm-only:** an Emscripten build without dynamic linking cannot `dlopen` libgs, so it was built with `DISABLE_GS` and skipped all PostScript. Under `__EMSCRIPTEN__`, `DLLoader` now asks `mpw_dlopen`/`mpw_dlsym`, which `src/c/gs-bridge.c` answers with `gsapi_*` proxies for a separate Ghostscript module, and with nothing when that module is not loaded |
 
+One patch applies to dvips, in `patches/dvips/` (applied by
+`scripts/build-dvips-wasm.sh` to a copy under `build/dvips/patched`):
+
+| # | File | Why |
+| --- | --- | --- |
+| dvips 0001 | `dvips.c` | **wasm-only addition:** `main()` cut into its start-up, its option loop and its run, unchanged in what it does, and, in the WebAssembly build only, two exports, `tf_dvips_prepare` and `tf_dvips_finish`, so that a host can snapshot the module's memory after the start-up and run each page from it (docs/08 §4.6). `main()` gives the same bytes as before |
+
 ## Licence
 
 This project's own code is LGPL-3.0-or-later (`LICENSE`). The wasm modules

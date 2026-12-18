@@ -492,6 +492,40 @@ the first. Font sources in the gate (from TeX Live, not bundled): cmr10 14
 files, 190,114 bytes; bbm10 7 files, 140,424; eiadcr10 13 files, 144,182. Not
 done: CI, a bundle with font sources, a release.
 
+## dvips prepare/finish (branch `dvips-prepare`, 2026-12-18: committed locally, not pushed, not released)
+
+Asked for by TeXforge, through the coordinator, with Clew-boss reviewing each
+step: `dvips.wasm` exports `tf_dvips_prepare` and `tf_dvips_finish`, so that a
+host snapshots linear memory after dvips's start-up and runs each preview page
+from the snapshot (docs/08 §4.6 is the contract: steps 1-5, the option split,
+status 64, what is fixed at prepare). `patches/dvips/0001-prepare-finish-entry-points.patch`
+(sha256 `7b58f35c…31eb8`) cuts `main()` into `dvips_startup()`,
+`dvips_scanoptions()` (the option loop, its text unchanged) and `dvips_run()`;
+`main()` is the two in a row. Under `-DTF_DVIPS_ENTRY_POINTS` (the wasm build
+only) it adds the two exports, a refusal (64) for each misuse, and
+`-Wl,--wrap=exit`: an `exit()` inside them longjmps back, so Emscripten's exit
+(FS.quit, ABORT) never runs. finish fflushes every stream, as exit does, and
+closes the DVI file and kpathsea's `missfont.log` (opened when a font is
+missing, and kept open by kpathsea); prepare refuses `TEXMFLOG`, whose log
+kpathsea also keeps open. `scripts/build-dvips-wasm.sh` applies the patch to a
+copy under `build/dvips/patched` and exports the two functions with
+`stackSave`/`stackRestore`/`stackAlloc`; `DVIPS_MUTANT=no-guard` builds the
+gate's mutant into `build/dvips/mutant`. `dist/dvips.wasm` is now 276,697 bytes
+(`e71b3a4c…a001`, reproduced by a clean rebuild; it was 272,037, `ada80dd7…`);
+`dvips.mjs` is `e3f5bc2f…ec7e`. The gate, `npm run test:golden:dvips-prepare`
+(`scripts/golden-dvips-prepare.mjs`), 1440 checks: G1-G2 every page and the
+whole document from one snapshot, in three orders, against a fresh `main()`,
+byte for byte, with TeX Live's tree and with the bundles; G3 failures then a
+good job; G4 session options; G5 every refusal; G6 descriptors, the stack
+pointer, memory growth; G7 the guard and the mutant; G8 fonts added after
+prepare (PK under `TEXMFHOME` and `TEXMFVAR`, TFM, VF, in new folders); G9 the
+speed (TeX Live's tree: 233 ms fresh against 7.6 ms restore + finish, a 33.3 MB
+snapshot); G10 `main()` of the shipped and the new `dvips.wasm`, equal on 37
+runs. `--mutant=no-restore` and `--mutant=no-restore-unguarded` make it fail.
+`npm run test:golden:dvips` 8/8 (gates 1 to 5b) and `npm test` pass with the
+new module (`npm test`'s texmfDir tests need `build/texmf`). `dvips()` is
+unchanged. Not done: CI, a release, TeXforge's side.
+
 ## Where things stand, in one paragraph
 
 The port is complete and released: four engines (MetaPost 2.11, pdfTeX 1.40
