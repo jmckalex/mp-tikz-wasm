@@ -10,6 +10,7 @@ import { dviSpecials, describeLostPostScript } from './postscript.js';
 import type { Ghostscript, GhostscriptLoader } from './ghostscript.js';
 import { BundleSet, TEXMF_ROOT } from './vfs/bundle.js';
 import { listFiles, mkdirp, writeFileDeep, isUnloadedLazy, ensureLoaded, trackWrites, type EmscriptenFS } from './vfs/lazyfs.js';
+import { readOnlyNodeFS } from './vfs/readonly.js';
 import { scanTexBlocks, scanInputs, type TexBlock } from './tex/scanner.js';
 import { TexBridge, MemorySnippetCache, resolveEngine, canonicalBody, texErrorMessage, texErrorHelp, texLogLine, pastEmptyAt79, logLines, logText, type Snippet, type ResolvedEngine, type SnippetCache } from './tex/bridge.js';
 import { parseMetaPostLog } from './diagnostics.js';
@@ -174,7 +175,8 @@ export class MetaPostCore {
   private installTexmf(FS: EmscriptenFS, NODEFS: unknown): void {
     if (this.env.texmfDir) {
       mkdirp(FS, TEXMF_ROOT);
-      FS.mount(NODEFS, { root: this.env.texmfDir }, TEXMF_ROOT);
+      // read-only unless a trusted build script says otherwise (docs/06 §6.1)
+      FS.mount(this.env.options.texmfWritable ? NODEFS : readOnlyNodeFS(NODEFS, FS), { root: this.env.texmfDir }, TEXMF_ROOT);
     } else if (this.env.bundles) {
       this.env.bundles.install(FS, TEXMF_ROOT);
     } else {

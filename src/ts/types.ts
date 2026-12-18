@@ -43,6 +43,13 @@ export interface MetaPostOptions {
   bundleBaseUrl?: string;
   /** Node only: a texmf directory to mount directly (mirrors build/texmf). Overrides bundles. */
   texmfDir?: string;
+  /**
+   * Node only, with `texmfDir`: mount it writable. By default it is read-only (every write
+   * through /texmf fails with EROFS), so no document and no caller-given name can change the
+   * host's tree. For a trusted build script that has to write there; never for documents
+   * from anyone else. (docs/06 §6.1)
+   */
+  texmfWritable?: boolean;
 
   numberSystem?: NumberSystem;          // default 'scaled'
   tex?: TexEngine;                      // default 'auto'
