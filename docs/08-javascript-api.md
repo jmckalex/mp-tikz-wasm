@@ -91,6 +91,45 @@ interface RunOptions {
 `format` accepting an array matters: the backends run over the already-exported
 edge list, so producing SVG *and* JSON costs one extra walk, not one extra run.
 
+### 2.1 Names: `jobName`, `files` keys, makeindex()'s `input`
+
+Every name a caller gives for a file is a place in the job's working directory,
+`/work`: `jobName` in `run()`, `latex()`, `bibtex()` and `dvips()`; the keys of
+`files` in every call and of `addFiles()`; `makeindex()`'s `input`; the CLI's
+`-jobname`. `'doc'`, `'sub/doc'` and `'./doc'` are fine. **An absolute name
+(`'/texmf/x'`, `'/work/doc'`) or one with a `..` component (`'../x'`,
+`'sub/../../texmf/x'`) throws** before anything is written or run
+(`mp-tikz-wasm: latex(): jobName "../x" has a '..' component; ...`), and so does
+a call any of whose `files` keys is refused: none of its files is written.
+The CLI says so and exits 1. One check does it for all of them
+(`src/ts/names.ts`).
+
+Such a name used to go where it pointed: into the engines' TeX tree, which with
+`texmfDir` is a directory on the host (`files: { '/texmf/x.tex': … }`,
+`jobName: 'sub/../../texmf/x'`), or to the root of the in-memory file system.
+**Deliberate change** (after 0.5.1): these calls returned a result and now throw:
+
+- `files` keys that are absolute or have a `..` component, in any call
+  (`latex()`, `run()`, `bibtex()`, `makeindex()`, `dvips()`) and in
+  `addFiles()`: the call went on as usual before, with the file written where
+  the name pointed (into the host's tree, with `texmfDir`; `bibtex()` with a
+  `..` key wrote it and then said `error`);
+- `run()`'s `jobName` with a `..` component: `ok` before (with `texmfDir`,
+  `sub/../../texmf/x` wrote `x.mp` into the host's tree);
+- `dvips()`'s `jobName` with a `..` component: `ok` before (with `texmfDir`,
+  the `.dvi` and `.ps` went into the host's tree).
+
+The rest already failed, with a result whose status said so, and now throw
+instead: an absolute `jobName` in `run()` (`fatal`) and `dvips()` (`error`);
+`latex()`'s and `bibtex()`'s `jobName`, absolute or with `..` (`error`);
+`makeindex()`'s `input`, absolute or with `..` (`error`). The CLI's
+`-jobname=../x` wrote `../x.1` and `../x.log` beside the current directory,
+and is refused now.
+
+A document's own file names are another matter: TeX's `\openout` and MetaPost's
+`write … to` follow `openout_any = p`, as TeX Live's engines do
+(docs/04 §4 for MetaPost).
+
 ## 3. Results
 
 ```ts

@@ -474,6 +474,30 @@ such names: it asks kpathsea (`kpse_out_name_ok`), and `openout_any = p`. Since
   f7aa2275…). The baseline (this branch's parent, built with the paths mapped
   to the main checkout's) reproduces the released 1c56b1ed… exactly.
 
+## Caller-given names stay in `/work` (branch `path-names`, 2026-12-18: local, not pushed)
+
+The same probe found that names the **caller** gives went where they pointed:
+`latex(doc, { files: { '/texmf/x.tex': … } })` and `run(src, { jobName:
+'sub/../../texmf/x' })` wrote into a host `texmfDir`, `dvips()`'s jobName too,
+and the CLI's `-jobname=../x` wrote beside the current directory. One check,
+`src/ts/names.ts`, now refuses an absolute name or a `..` component in every
+such name: jobName in run(), latex(), bibtex(), dvips(); `files` keys in every
+call and in addFiles() (all keys checked before any is written; auto.ts's
+addFiles checks at once rather than when an engine starts with held files);
+makeindex()'s input; the CLI's -jobname (message, exit 1). `'sub/doc'` stays.
+
+- **For the release notes (a deliberate change):** these returned a result and
+  now throw: `files` keys absolute or with `..` (any call, and addFiles());
+  run()'s and dvips()'s jobName with `..` (`ok` before). The calls that already
+  failed (`error`/`fatal`) throw instead of returning that status. docs/08 §2.1
+  lists them call by call.
+- Tests: test/unit/names.test.ts (the rule), test/e2e/names.test.ts (every call
+  of the probe table, refused names in bundle mode and on a scratch clone of
+  build/texmf as texmfDir, which must stay as it was; `sub/doc` in every call;
+  the CLI). Against the previous JavaScript, 13 of its 14 tests fail (the
+  `sub/doc` test is the one that passes).
+- No wasm changes; dist's JavaScript only (core, auto, cli, new names.js).
+
 ## What happened in session 3 (2026-09-13)
 
 1. **Residual memory leak fixed** (patch 0012): TFM dimension nodes, the
