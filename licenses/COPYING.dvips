@@ -1,5 +1,8 @@
 dvips (dvips.wasm): dvipsk 2025.1, from the pinned TeX Live 2025 source,
-texk/dvipsk (vendor/SOURCES.lock), unmodified.
+texk/dvipsk (vendor/SOURCES.lock), with one patch to dvips.c, dated 2026-12-18:
+patches/dvips/0001-prepare-finish-entry-points.patch, which cuts main() into the
+start-up and the job and exports them as tf_dvips_prepare and tf_dvips_finish;
+main() runs the same statements in the same order.
 
 Tomas Rokicki's files carry the Dvips copyright, as texk/dvipsk/dvips.h states it:
 
@@ -20,4 +23,5 @@ from TeX Live 2025's texmf-dist, unmodified.
 
 The source: vendor/texlive-source/texk/dvipsk after scripts/extract-vendor.sh, or
 TeX Live's own source (https://tug.org/texlive/svn/); the build:
-scripts/native-texlive.sh, then scripts/build-dvips-wasm.sh.
+scripts/native-texlive.sh, then scripts/build-dvips-wasm.sh, which applies
+patches/dvips/0001 to a copy of dvips.c.
