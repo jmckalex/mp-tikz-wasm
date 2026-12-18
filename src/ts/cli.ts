@@ -8,6 +8,7 @@
  */
 import { MetaPost, LOG_LEVELS, DEFAULT_BUNDLES } from './index.js';
 import { prerender } from './prerender.js';
+import { nameProblem } from './names.js';
 import type { OutputFormat, NumberSystem, TexEngine, LogLevel, LogRecord } from './types.js';
 
 const HELP = `Usage: mpost-wasm [OPTION]... [MPNAME[.mp]] [COMMANDS]
@@ -152,6 +153,11 @@ async function main() {
     const pending = r.entries.filter((e) => e.status === 'pending').length;
     process.stdout.write(`mpost-wasm: ${r.rendered} rendered, ${r.existing} already saved, ${r.failed} failed${o.dryRun ? `, ${pending} to render` : ''}\n`);
     process.exit(r.failed ? 1 : 0);
+  }
+  // the output files' names come from it, here and in /work: names.ts's rule, as for jobName
+  if (o.jobname) {
+    const problem = nameProblem(o.jobname);
+    if (problem) { console.error(`mpost-wasm: -jobname ${JSON.stringify(o.jobname)} ${problem}; give a name relative to the current directory, without '..' (as 'doc' or 'sub/doc')`); process.exit(1); }
   }
   const mp = await MetaPost.create({
     numberSystem: o.numbersystem, tex: o.tex, interaction: o.interaction, haltOnError: o.halt,

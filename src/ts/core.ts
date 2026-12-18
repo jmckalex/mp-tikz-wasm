@@ -15,6 +15,7 @@ import { TexBridge, MemorySnippetCache, resolveEngine, canonicalBody, texErrorMe
 import { parseMetaPostLog } from './diagnostics.js';
 import { parseBibtexLog, parseMakeindexLog, parseDvipsLog } from './texutils.js';
 import { ps2pdfArgs } from './ps2pdf.js';
+import { checkName, checkFileNames } from './names.js';
 import { postProcessSvg } from './render/svg.js';
 import { Logger, silentLogger, ms, plural } from './logger.js';
 import type { MetaPostOptions, RunOptions, RunResult, FigureResult, Diagnostic, RunStats, Figure, OutputFormat, ProgressEvent, LatexRunOptions, LatexResult, BibtexOptions, MakeindexOptions, ToolResult, Status, DvipsOptions, DvipsResult, Ps2pdfOptions, Ps2pdfResult } from './types.js';
@@ -289,9 +290,11 @@ export class MetaPostCore {
 
   // ---- public operations --------------------------------------------------
 
-  addFiles(files: Record<string, string | Uint8Array>): void {
+  addFiles(files: Record<string, string | Uint8Array>, where = 'addFiles():'): void {
+    // names under /work only (names.ts): every key is checked before any file is written
+    checkFileNames(where, files);
     for (const [name, data] of Object.entries(files)) {
-      const p = name.startsWith('/') ? name : `/work/${name}`;
+      const p = `/work/${name}`;
       writeFileDeep(this.M.FS, p, data);
       this.userFiles.add(p);
     }
@@ -313,14 +316,16 @@ export class MetaPostCore {
   clearCache(): void { this.cache.clear(); }
 
   async run(source: string, ro: RunOptions = {}): Promise<RunResult> {
+    const jobName = ro.jobName ?? 'job';
+    checkName('run(): jobName', jobName);
+    checkFileNames('run():', ro.files);
     const o = this.env.options;
     const t0 = now();
     this.stats = { totalMs: 0, metapostMs: 0, texMs: 0, texRuns: 0, metapostRuns: 0, snippetCacheHits: 0, snippetCacheMisses: 0 };
     this.texDiagnostics = [];
     this.recentOutput = [];
     const FS = this.M.FS;
-    const jobName = ro.jobName ?? 'job';
-    if (ro.files) this.addFiles(ro.files);
+    if (ro.files) this.addFiles(ro.files, 'run():');
     const before = new Set(listFiles(FS, '/work'));
     writeFileDeep(FS, `/work/${jobName}.mp`, source);
     // Emscripten's MEMFS mtime granularity is fine for the classic path's staleness check
@@ -414,6 +419,8 @@ export class MetaPostCore {
    */
   async latex(source: string, lo: LatexRunOptions = {}): Promise<LatexResult> {
     const t0 = now();
+    checkName('latex(): jobName', lo.jobName ?? 'doc');
+    checkFileNames('latex():', lo.files);
     if (!this.env.texFactory) throw new Error('mp-tikz-wasm: tex.wasm is not available in this build');
     const pdfOut = lo.output === 'pdf';
     // output 'dvi': TeX's DVI as it is, for dvips() (PGF's dvips driver; no dvisvgm, no snapshot)
@@ -443,7 +450,7 @@ export class MetaPostCore {
       const usesTikz = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\b(tikz|pgfplots|tikz-cd)\b|\\documentclass\s*\[[^\]]*\btikz\b/.test(source);
       if (snapshot === 'tikz' || usesTikz) fmt = 'tikz';
     }
-    if (lo.files) this.addFiles(lo.files);
+    if (lo.files) this.addFiles(lo.files, 'latex():');
     // PGF's default DVI driver (dvips) draws with PostScript specials, which
     // dvisvgm can only interpret through Ghostscript. PGF ships a dvisvgm
     // driver that emits SVG directly, so select it unless told otherwise --
@@ -667,6 +674,7 @@ export class MetaPostCore {
    */
   async bibtex(bo: BibtexOptions = {}): Promise<ToolResult> {
     const job = bo.jobName ?? 'doc';
+    checkName('bibtex(): jobName', job);
     // BibTeX exits 0 after warnings (only a history above 1 reaches the exit status), 1 when it cannot start, 2 after errors, 3 after a fatal one
     return this.runTool('bibtex', [...(bo.args ?? []), job], bo.files, job, (exit, ds) => (exit === 0 ? (ds.length ? 'warning' : 'ok') : exit < 3 ? 'error' : 'fatal'), (log) => {
       const ds = parseBibtexLog(log);
@@ -678,6 +686,7 @@ export class MetaPostCore {
   /** makeindex (makeindex.wasm) on the .idx a latex() run wrote: doc.ind and doc.ilg come back in artifacts. */
   async makeindex(mo: MakeindexOptions = {}): Promise<ToolResult> {
     const input = mo.input ?? 'doc.idx';
+    checkName('makeindex(): input', input);
     const args = [...(mo.style ? ['-s', mo.style] : []), ...(mo.args ?? []), input];
     return this.runTool('makeindex', args, mo.files, input, (exit, ds) => (exit !== 0 ? 'error' : ds.length ? 'warning' : 'ok'), parseMakeindexLog);
   }
@@ -692,9 +701,11 @@ export class MetaPostCore {
     const t0 = now();
     if (!(o?.dvi instanceof Uint8Array)) throw new Error('mp-tikz-wasm: dvips(): dvi must be a Uint8Array');
     if (o.page !== undefined && !(Number.isInteger(o.page) && o.page >= 1)) throw new Error('mp-tikz-wasm: dvips(): page must be a whole number from 1');
+    checkName('dvips(): jobName', o.jobName ?? 'doc');
+    checkFileNames('dvips():', o.files);
     const factory = await this.env.tools?.('dvips');
     if (!factory) throw new Error('mp-tikz-wasm: dvips.wasm is not available in this build');
-    if (o.files) this.addFiles(o.files);
+    if (o.files) this.addFiles(o.files, 'dvips():');
     const job = o.jobName ?? 'doc';
     const date = o.date instanceof Date ? o.date.getTime() / 1000 : typeof o.date === 'number' ? o.date / 1000 : o.date;
     if (typeof date === 'number' && !Number.isFinite(date)) throw new Error('mp-tikz-wasm: dvips(): date is not a valid time');
@@ -785,7 +796,7 @@ export class MetaPostCore {
     const t0 = now();
     const factory = await this.env.tools?.(name);
     if (!factory) throw new Error(`mp-tikz-wasm: ${name}.wasm is not available in this build`);
-    if (files) this.addFiles(files);
+    if (files) this.addFiles(files, `${name}():`);
     this.progress({ phase: 'running', detail: name });
     const artifacts: Record<string, Uint8Array> = {};
     let wrote = new Set<string>();

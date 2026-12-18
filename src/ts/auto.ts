@@ -59,6 +59,7 @@ import type { MetaPost } from './index.js';
 import type { MetaPostOptions, PrefetchKind, LogLevel } from './types.js';
 import { Logger, consoleSink, DEFAULT_LOG_LEVEL, LOG_LEVELS, plural } from './logger.js';
 import { DEFAULT_BUNDLES } from './bundles-config.js';
+import { checkFileNames } from './names.js';
 import { figureHash, figureName, renderFigure, isSvg, makeZip, wrapTikz, wrapMetaPost, bundleList } from './figures.js';
 import type { FigureKind, FigureRequest, FigureResult, SavedFigure } from './figures.js';
 
@@ -154,6 +155,8 @@ export class AutoRenderer {
    * (`data-bundles="+opentype"`) if the font is for fontspec.
    */
   addFiles(files: Record<string, string | Uint8Array>): Promise<void> {
+    // a refused name (names.ts) is refused now, not when an engine starts with the held files
+    try { checkFileNames('addFiles():', files); } catch (e) { return Promise.reject(e); }
     Object.assign(this.pendingFiles, files);
     return this.engine ? this.engine.then((m) => m.addFiles(files)) : Promise.resolve();
   }
