@@ -1,0 +1,524 @@
+dvips: tf_dvips_prepare and tf_dvips_finish, a start-up a host can snapshot
+
+TeXforge converts each preview page with its own dvips job, and about 45 of
+the 50 ms a job takes is the start-up: kpathsea and texmf.cnf, the ls-R
+databases, config.ps and psfonts.map. This patch cuts main() into three
+parts without changing what it does:
+  dvips_startup()      main() from its start through the second revpslists()
+                       after getpsinfo(NULL); the option loop is now a call
+  dvips_scanoptions()  the option loop, unchanged
+  dvips_run()          the banner onward, unchanged
+main() is dvips_startup() then dvips_run(): the same statements in the same
+order. The two locals that crossed the cut became file statics (lastext,
+used again only after being reassigned, and MVSXA's firstext). The loop and
+the run keep their text and indentation, so the diff moves only the 63
+lines that follow the loop.
+
+With -DTF_DVIPS_ENTRY_POINTS (the WebAssembly build only) it adds:
+  tf_dvips_prepare(argc, argv)  dvips_startup() on a heap copy of argv.
+                                Refuses -p, -pp, -l, -o and a file name.
+                                Returns 0 when the instance is ready.
+  tf_dvips_finish(argc, argv)   dvips_scanoptions() on argv, which may hold
+                                only -p, -pp, -l (not -landscaperotate), -o
+                                and the DVI file; then dvips_run(). Returns
+                                dvips's exit status. argv[0] is not used.
+The host calls prepare once, copies linear memory and notes the stack
+pointer, and puts both back before every finish.
+
+Why prepare(P) then finish(F) writes the bytes main() writes for P
+followed by F[1..]:
+- What the start-up does after the option loop (config.$PRINTER, the paper
+  size list, checkenv(1), kpse_init_prog, psfonts.map) reads nothing the
+  per-job options set (the page range, the output name, the DVI name),
+  with one exception: -o sets noenv, and with noenv main() skips
+  config.$PRINTER. finish refuses -o when prepare read config.$PRINTER
+  (PRINTER set).
+- %DVIPSCommandLine prints gargv; finish sets it to P followed by F[1..].
+- The DVI name goes into the string pool after psfonts.map instead of
+  before; getpsinfo() ends with checkstrings(), so there is room. Only
+  addresses change.
+- prepare's argv is copied because the start-up keeps pointers into it
+  (the program name, -mode, -title, -t, -P, gargv). Each word of P must
+  be complete in itself: an option whose value is a separate word needs
+  that word in P.
+- Messages that the start-up prints (config warnings, DVIPSDEBUG traces)
+  come once, from prepare, instead of once per job.
+
+Errors. Linked with -Wl,--wrap=exit, an exit() while prepare or finish runs
+comes back to it through longjmp, so a failing job returns its status and
+the instance stays usable: Emscripten's exit would run FS.quit(), closing
+stdin, stdout and stderr, and set ABORT. Emscripten's invoke wrapper puts
+the stack pointer back when the longjmp unwinds. finish then fflush()es
+every stream, as exit() does, so a partial output file holds the bytes a
+failing dvips leaves. 64 (EX_USAGE) marks misuse: an option in the wrong
+entry point; finish before prepare, after a failed prepare, or on memory a
+finish has used (tf_state; the gate's mutant build compiles that guard out
+with -DTF_DVIPS_NO_GUARD); output to standard output, which the end of a
+job fcloses; input from standard input (prepare's interactive `--', whose
+queryargs() reads it, and finish in filter mode with no DVI name); and
+TEXMFLOG set (below).
+
+Why the memory after prepare is safe to snapshot:
+- No FILE or descriptor is open but 0, 1 and 2: dvips and kpathsea close
+  texmf.cnf, the ls-R files, config.ps, .dvipsrc, config.$PRINTER and
+  psfonts.map after reading them, and closedir() what they list. The one
+  file kpathsea would keep open is the log TEXMFLOG names (unset in TeX
+  Live), which it opens at the first search: prepare closes it and
+  returns 64, leaving the instance unprepared. prepare fflush()es stdout
+  and stderr, so no buffered output is in the snapshot.
+- prepare has returned, so no C frame of dvips is live and the stack
+  pointer is back where the host's call began.
+- All other state is in linear memory: dvips's globals and statics,
+  kpathsea's instance (texmf.cnf, the ls-R hash, path caches), malloc's
+  heap and its sbrk top, environ. Memory that a finish grows stays
+  allocated after the snapshot is put back, but the sbrk top goes back
+  with it, so that memory is unused; the host zeroes it anyway.
+- The JS-side state a job changes is the file system. A finish fcloses the
+  streams a dvips run leaves open, the DVI file and kpathsea's missfont.log
+  (opened when a font is missing), so a successful finish leaves no
+  descriptor above 2; after a failure the host closes any that remain (the
+  font file being read, say). Files a job writes stay in MEMFS, as they
+  would on disk.
+
+Files added after prepare (TeXforge's case). What prepare reads is fixed
+for the session: texmf.cnf, the ls-R files, config.ps, .dvipsrc,
+config.$PRINTER, psfonts.map; change one and prepare again. Fonts, headers
+and figures are looked up only during a finish. Kpathsea lists a path
+element's // subdirectories the first time it searches that element and
+keeps the list, but prepare searches only the config and font-map paths
+(TEXCONFIG, TEXFONTMAPS), so the TFM, VF, PK, header and figure paths are
+listed afresh in each finish from the restored memory, and a PK or TFM
+added after prepare, even in a new subfolder of a folder with no ls-R, is
+found as a fresh dvips finds it. A folder that is also on TEXCONFIG or
+TEXFONTMAPS would keep prepare's listing.
+
+Applied by scripts/build-dvips-wasm.sh to a copy under build/dvips/patched;
+the vendored tree is never modified. Based on dvips.c of TeX Live 2025
+(texlive-20250308-source, sha256 be9a9848bfcfb8c5d602b32995c259ec2710921de7e48eaaf4b23adce2e25096).
+
+diff -u a/dvips.c b/dvips.c
+--- a/dvips.c
++++ b/dvips.c
+@@ -598,22 +598,111 @@
+    qargv[qargc] = (char *)NULL;
+ }
+ 
++#ifdef TF_DVIPS_ENTRY_POINTS
+ /*
+- *   Finally, our main routine.
++ *   Two more entry points, for a host that runs many jobs in one
++ *   WebAssembly instance and snapshots its memory after the start-up
++ *   (patches/dvips/0001-prepare-finish-entry-points.patch in mp-tikz-wasm):
++ *
++ *      tf_dvips_prepare(argc, argv)   dvips_startup(): kpathsea, ls-R,
++ *                                     config.ps, .dvipsrc, $PRINTER's
++ *                                     config, psfonts.map
++ *      tf_dvips_finish(argc, argv)    one job: the per-job options
++ *                                     (dvips_scanoptions), then dvips_run()
++ *
++ *   The host calls prepare once and copies linear memory and the stack
++ *   pointer; before every finish it puts both back.  prepare then finish
++ *   does what main() does on prepare's argv followed by finish's argv[1..].
++ *   prepare refuses the per-job options (-p, -pp, -l, -o, the DVI file);
++ *   finish takes only those.  Both return dvips's exit status instead of
++ *   exiting: linked with --wrap=exit, an exit() under either of them comes
++ *   back through longjmp.  64 (EX_USAGE) means the interface was misused.
+  */
++#include <setjmp.h>
++#define TF_MAIN 0
++#define TF_PREPARE 1
++#define TF_FINISH 2
++#define TF_USAGE 64
++static int tf_phase = TF_MAIN;   /* which entry point is scanning options */
++static int tf_state = 0;         /* 0 fresh, 1 prepared, 2 a finish has run,
++                                    3 prepare failed */
++static int tf_printerconfig = 0; /* the start-up read config.$PRINTER */
++static int tf_argc;              /* prepare's arguments, copied */
++static char **tf_argv;
++static jmp_buf tf_env;           /* where exit() goes while catching */
++static int tf_catching = 0;
++static int tf_status;
++
++extern void __real_exit(int) __attribute__((noreturn));
++void __wrap_exit(int) __attribute__((noreturn));
++void
++__wrap_exit(int status)
++{
++   if (tf_catching) {
++      tf_catching = 0;
++      tf_status = status;
++      longjmp(tf_env, 1);
++   }
++   __real_exit(status);
++}
++
++static void
++tf_refuse(const char *arg, const char *why)
++{
++   fprintf(stderr, "%s: ! %s: %s\n", progname ? progname : "dvips", arg, why);
++   exit(TF_USAGE);
++}
++
++/* the per-job options: -p (and -pp), -l (not -landscaperotate), -o */
++static void
++tf_checkoption(char c, const char *p, const char *arg)
++{
++   int perjob = c == 'p' || c == 'o' ||
++                (c == 'l' && strncmp(p, "andscaperotate", 14) != 0);
++
++   if (tf_phase == TF_FINISH && !perjob)
++      tf_refuse(arg, "tf_dvips_finish takes only -p, -pp, -l, -o and the DVI file; this option belongs in tf_dvips_prepare");
++   if (tf_phase == TF_PREPARE && perjob)
++      tf_refuse(arg, "a per-job option: it belongs in tf_dvips_finish");
++   if (tf_phase == TF_PREPARE && c == '-')   /* queryargs() reads stdin */
++      tf_refuse(arg, "tf_dvips_prepare does not ask for options on standard input");
++}
++#endif /* TF_DVIPS_ENTRY_POINTS */
++
++/*
++ *   Finally, our main routine, in three parts: dvips_startup() reads the
++ *   configuration, the options (dvips_scanoptions) and the PostScript font
++ *   map, and dvips_run() does the job.  main() is the one, then the other;
++ *   tf_dvips_prepare and tf_dvips_finish, at the end of this file, run
++ *   them separately.
++ */
++static int lastext = -1;
++#ifdef MVSXA
++static int firstext = -1;
++#endif
++static void dvips_startup(int argc, char **argv);
++static void dvips_scanoptions(int argc, char **argv);
++static int dvips_run(void);
++
+ #ifdef VMS
+ main(void)
++{
++   dvips_startup(0, (char **)NULL);
++   return dvips_run();
++}
+ #else
+ int
+ main(int argc, char **argv)
+-#endif
+ {
+-   int i, lastext = -1;
+-#ifdef MVSXA
+-   int firstext = -1;
++   dvips_startup(argc, argv);
++   return dvips_run();
++}
+ #endif
+-   sectiontype *sects;
+ 
++static void
++dvips_startup(int argc, char **argv)
++{
++
+ #ifdef WIN32
+ #if defined(KPATHSEA)
+    int ac;
+@@ -740,10 +829,88 @@
+    queryoptions = 0;
+    do
+    {
++      dvips_scanoptions(argc, argv);
++      if (noenv == 0) {
++         register char *p;
++         struct papsiz *opapsiz = papsizes;
++         papsizes = 0;
++	 if (0 != (p = getenv("PRINTER"))) {
++#ifdef TF_DVIPS_ENTRY_POINTS
++            tf_printerconfig = 1;
++#endif
++#if defined(MSDOS) || defined(OS2)
++            strcpy(nextstring, p);
++            strcat(nextstring, ".cfg");
++#else
++            strcpy(nextstring, "config.");
++            strcat(nextstring, p);
++#endif
++            getdefaults(nextstring);
++         }
++         {
++            struct papsiz *npapsiz = opapsiz;
++            while (npapsiz && npapsiz->next)
++               npapsiz = npapsiz->next;
++            if (npapsiz) {
++               npapsiz->next = papsizes;
++               papsizes = opapsiz;
++            }
++         }
++      }
++      papsizes = (struct papsiz *)revlist((void *)papsizes);
++      if (queryoptions != 0) {            /* get new options */
++         fprintf(stderr, "%s %s\n", banner, banner2);
++         help(1);
++         queryargs();
++         if (qargc == 1)
++           queryoptions = 0;
++         else {
++           qargv[0] = argv[0];
++           argc=qargc;
++           argv=qargv;
++         }
++      }
++   } while (queryoptions != 0);
++#endif
++#if defined(KPATHSEA) && defined(KPSE_DEBUG) && defined(DEBUG) /* this should really be part of a subroutine */
++   if (dd(D_FILES)) KPSE_DEBUG_SET (KPSE_DEBUG_FOPEN);
++   if (dd(D_PATHS)) KPSE_DEBUG_SET (KPSE_DEBUG_PATHS);
++   if (dd(D_STAT)) KPSE_DEBUG_SET (KPSE_DEBUG_STAT);
++   if (dd(D_HASH)) KPSE_DEBUG_SET (KPSE_DEBUG_HASH);
++   if (dd(D_EXPAND)) KPSE_DEBUG_SET (KPSE_DEBUG_EXPAND);
++   if (dd(D_SEARCH)) KPSE_DEBUG_SET (KPSE_DEBUG_SEARCH);
++#endif /* KPATHSEA && KPSE_DEBUG && DEBUG */
++   checkenv(1);
++#ifdef KPATHSEA
++   kpse_init_prog ("DVIPS", actualdpi, mfmode, "cmr10");
++   kpse_make_tex_discard_errors = quiet;
++#endif
++/*
++ *   The logic here is a bit convoluted.  Since all `additional'
++ *   PostScript font information files are loaded *before* the master
++ *   one, and yet they should be able to override the master one, we
++ *   have to add the information in the master list to the *ends* of
++ *   the hash chain.  We do this by reversing the lists, adding them
++ *   to the front, and then reversing them again.
++ */
++   revpslists();
++   getpsinfo((char *)NULL);
++   revpslists();
++}
++
++static void
++dvips_scanoptions(int argc, char **argv)
++{
++   int i;
++
+       for (i=1; i<argc; i++) {
+          if (*argv[i]=='-') {
+             char *p=argv[i]+2;
+             char c=argv[i][1];
++#ifdef TF_DVIPS_ENTRY_POINTS
++            if (tf_phase != TF_MAIN)
++               tf_checkoption(c, p, argv[i]);
++#endif
+             switch (c) {
+ case '-':
+                queryoptions = 1;
+@@ -1146,6 +1313,10 @@
+ #endif
+             }
+          } else {
++#ifdef TF_DVIPS_ENTRY_POINTS
++            if (tf_phase == TF_PREPARE)
++               tf_refuse(argv[i], "the DVI file belongs in tf_dvips_finish");
++#endif
+             if (*iname == 0) {
+                register char *p;
+ 
+@@ -1184,69 +1355,14 @@
+ #endif
+          }
+       }
+-      if (noenv == 0) {
+-         register char *p;
+-         struct papsiz *opapsiz = papsizes;
+-         papsizes = 0;
+-	 if (0 != (p = getenv("PRINTER"))) {
+-#if defined(MSDOS) || defined(OS2)
+-            strcpy(nextstring, p);
+-            strcat(nextstring, ".cfg");
+-#else
+-            strcpy(nextstring, "config.");
+-            strcat(nextstring, p);
+-#endif
+-            getdefaults(nextstring);
+-         }
+-         {
+-            struct papsiz *npapsiz = opapsiz;
+-            while (npapsiz && npapsiz->next)
+-               npapsiz = npapsiz->next;
+-            if (npapsiz) {
+-               npapsiz->next = papsizes;
+-               papsizes = opapsiz;
+-            }
+-         }
+-      }
+-      papsizes = (struct papsiz *)revlist((void *)papsizes);
+-      if (queryoptions != 0) {            /* get new options */
+-         fprintf(stderr, "%s %s\n", banner, banner2);
+-         help(1);
+-         queryargs();
+-         if (qargc == 1)
+-           queryoptions = 0;
+-         else {
+-           qargv[0] = argv[0];
+-           argc=qargc;
+-           argv=qargv;
+-         }
+-      }
+-   } while (queryoptions != 0);
+-#endif
+-#if defined(KPATHSEA) && defined(KPSE_DEBUG) && defined(DEBUG) /* this should really be part of a subroutine */
+-   if (dd(D_FILES)) KPSE_DEBUG_SET (KPSE_DEBUG_FOPEN);
+-   if (dd(D_PATHS)) KPSE_DEBUG_SET (KPSE_DEBUG_PATHS);
+-   if (dd(D_STAT)) KPSE_DEBUG_SET (KPSE_DEBUG_STAT);
+-   if (dd(D_HASH)) KPSE_DEBUG_SET (KPSE_DEBUG_HASH);
+-   if (dd(D_EXPAND)) KPSE_DEBUG_SET (KPSE_DEBUG_EXPAND);
+-   if (dd(D_SEARCH)) KPSE_DEBUG_SET (KPSE_DEBUG_SEARCH);
+-#endif /* KPATHSEA && KPSE_DEBUG && DEBUG */
+-   checkenv(1);
+-#ifdef KPATHSEA
+-   kpse_init_prog ("DVIPS", actualdpi, mfmode, "cmr10");
+-   kpse_make_tex_discard_errors = quiet;
+-#endif
+-/*
+- *   The logic here is a bit convoluted.  Since all `additional'
+- *   PostScript font information files are loaded *before* the master
+- *   one, and yet they should be able to override the master one, we
+- *   have to add the information in the master list to the *ends* of
+- *   the hash chain.  We do this by reversing the lists, adding them
+- *   to the front, and then reversing them again.
+- */
+-   revpslists();
+-   getpsinfo((char *)NULL);
+-   revpslists();
++}
++
++static int
++dvips_run(void)
++{
++   int i;
++   sectiontype *sects;
++
+    if (dvips_debug_flag) {
+       if (!quiet)
+          fprintf(stderr, "\n%s %s\n", banner, banner2);
+@@ -1544,7 +1660,126 @@
+ #endif
+    return found_problems ? EXIT_FAILURE : EXIT_SUCCESS;
+    /*NOTREACHED*/
++}
++#ifdef TF_DVIPS_ENTRY_POINTS
++/*
++ *   tf_dvips_prepare: dvips_startup() on a copy of argv that outlives the
++ *   call, since the start-up keeps pointers into it (the program name,
++ *   -mode, -title, -t, -P; %DVIPSCommandLine).  It returns 0 when the
++ *   instance is ready for tf_dvips_finish, and otherwise dvips's exit
++ *   status, or TF_USAGE (an informational option such as --version that
++ *   exits with 0 leaves the instance unprepared).  When it returns, no C
++ *   frame of dvips is live and every file it opened is closed.  TEXMFLOG
++ *   is refused: kpathsea opens that log at its first search and keeps it
++ *   open, so prepare closes it and leaves the instance unprepared.
++ */
++int
++tf_dvips_prepare(int argc, char **argv)
++{
++   int i;
++
++   if (tf_state != 0) {
++      fprintf(stderr, "dvips: ! tf_dvips_prepare: runs once per instance\n");
++      return TF_USAGE;
++   }
++   if (argc < 1 || argv == NULL || argv[0] == NULL) {
++      fprintf(stderr, "dvips: ! tf_dvips_prepare: argv[0] is missing\n");
++      return TF_USAGE;
++   }
++   tf_status = 0;
++   tf_state = 3;
++   tf_phase = TF_PREPARE;
++   if (setjmp(tf_env) == 0) {
++      tf_catching = 1;
++      tf_argc = argc;
++      tf_argv = (char **)xmalloc((argc + 1) * sizeof(char *));
++      for (i = 0; i < argc; i++)
++         tf_argv[i] = xstrdup(argv[i]);
++      tf_argv[argc] = NULL;
++      dvips_startup(tf_argc, tf_argv);
++#ifdef KPATHSEA
++      if (kpse_def->log_file != NULL) {   /* TEXMFLOG: kpathsea keeps it open */
++         fclose(kpse_def->log_file);
++         kpse_def->log_file = NULL;
++         tf_refuse("TEXMFLOG is set",
++            "unset it (kpathsea keeps its log open; a snapshot cannot hold an open file)");
++      }
++#endif
++      tf_catching = 0;
++      tf_state = 1;
++   }
++   tf_phase = TF_MAIN;
++   fflush(stdout);
++   fflush(stderr);
++   return tf_state == 1 ? 0 : (tf_status ? tf_status : TF_USAGE);
+ }
++
++/*
++ *   tf_dvips_finish: one job, on the memory tf_dvips_prepare left (the
++ *   host puts its snapshot back before every call).  argv[0] is not used;
++ *   argv[1..] may hold only -p, -pp, -l, -o and the DVI file.  The job is
++ *   the one main() would do on prepare's argv followed by finish's
++ *   argv[1..], and %DVIPSCommandLine shows that whole command.  Returns
++ *   dvips's exit status.  It closes the DVI file and kpathsea's missfont.log,
++ *   the files a dvips run leaves open, so a successful finish leaves none;
++ *   after a failure the host closes any descriptor above 2.
++ */
++int
++tf_dvips_finish(int argc, char **argv)
++{
++   int i;
++
++   if (tf_state != 1) {
++      fprintf(stderr, "dvips: ! tf_dvips_finish: %s\n",
++              tf_state == 0 ? "call tf_dvips_prepare first" :
++              tf_state == 3 ? "tf_dvips_prepare failed: use a new instance" :
++              "put back the snapshot taken after tf_dvips_prepare before each finish");
++      return TF_USAGE;
++   }
++#ifndef TF_DVIPS_NO_GUARD   /* defined only in the gate's mutant build */
++   tf_state = 2;   /* the snapshot holds 1: a finish on used memory is refused */
++#endif
++   if (argc < 1)
++      argc = 1;
++   tf_status = 0;
++   tf_phase = TF_FINISH;
++   if (setjmp(tf_env) == 0) {
++      tf_catching = 1;
++      gargc = tf_argc + argc - 1;   /* %DVIPSCommandLine: the whole command */
++      gargv = (char **)xmalloc((gargc + 1) * sizeof(char *));
++      for (i = 0; i < tf_argc; i++)
++         gargv[i] = tf_argv[i];
++      for (i = 1; i < argc; i++)
++         gargv[tf_argc + i - 1] = argv[i];
++      gargv[gargc] = NULL;
++      dvips_scanoptions(argc, argv);
++      tf_phase = TF_MAIN;
++      /* main() with -o skips config.$PRINTER, which prepare has read */
++      if (oname_option && tf_printerconfig)
++         tf_refuse("-o", "tf_dvips_prepare read config.$PRINTER, which dvips -o would not read; unset PRINTER");
++      /* the end of the job fcloses its output: not the host's stdout */
++      if ((oname[0] == '-' && oname[1] == 0) || (*oname == 0 && filter))
++         tf_refuse("-o", "tf_dvips_finish writes to a file, not to standard output");
++      /* filter mode with no DVI name reads the host's stdin */
++      if (*iname == 0 && filter)
++         tf_refuse("-f", "tf_dvips_finish reads a DVI file, not standard input");
++      tf_status = dvips_run();
++      tf_catching = 0;
++   }
++   tf_phase = TF_MAIN;
++   fflush((FILE *)NULL);   /* as exit() would */
++   if (dvifile != NULL && dvifile != stdin)
++      fclose(dvifile);
++   dvifile = NULL;
++#ifdef KPATHSEA
++   if (kpse_def->missfont != NULL) {   /* kpathsea keeps missfont.log open */
++      fclose(kpse_def->missfont);
++      kpse_def->missfont = NULL;
++   }
++#endif
++   return tf_status;
++}
++#endif /* TF_DVIPS_ENTRY_POINTS */
+ #ifdef VMS
+ #include "[.vms]vmscli.c"
+ #endif

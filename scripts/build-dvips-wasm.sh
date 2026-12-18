@@ -6,6 +6,16 @@
 # dist/dvips.{mjs,wasm} (createDvips), a module that runs under the same runner
 # as tex.mjs (src/ts/texengine.ts runTex).
 #
+# One source patch, patches/dvips/0001-prepare-finish-entry-points.patch, is
+# applied to a copy of dvips.c under build/dvips/patched: main() becomes
+# dvips_startup() then dvips_run(), the same statements in the same order, and
+# with -DTF_DVIPS_ENTRY_POINTS the module also exports tf_dvips_prepare and
+# tf_dvips_finish, for a host that snapshots the instance after the start-up
+# (TeXforge). exit() is wrapped (-Wl,--wrap=exit) so that those two return a
+# status instead of ending the instance; main()'s exit is unchanged.
+# DVIPS_MUTANT=no-guard builds the gate's mutant (-DTF_DVIPS_NO_GUARD) into
+# build/dvips/mutant instead of dist.
+#
 # dvips starts processes in three places, none of which a module may do:
 # system() for backtick specials (refused anyway at dvips's default -R1),
 # popen() for `-o |command` output and for "`command" figure files. Both are
@@ -24,6 +34,12 @@ OPT="${DVIPS_OPT:--O2}"
 OUT="$REPO/build/dvips"
 OBJ="$OUT/obj/${OPT#-}"
 DIST="$REPO/dist"
+TFDEFS="-DTF_DVIPS_ENTRY_POINTS"
+case "${DVIPS_MUTANT:-}" in
+  "") ;;
+  no-guard) TFDEFS="$TFDEFS -DTF_DVIPS_NO_GUARD"; OBJ="$OBJ-no-guard"; DIST="$OUT/mutant";;
+  *) echo "error: unknown DVIPS_MUTANT=$DVIPS_MUTANT" >&2; exit 1;;
+esac
 DVK="$TL/texk/dvipsk"
 EMCC="${EMCC:-emcc}"
 EMAR="${EMAR:-emar}"
@@ -53,9 +69,21 @@ KPSE="absolute atou cnf concat concat3 concatn db debug dir elt-dirs expand exte
 # dvips_SOURCES of texk/dvipsk/Makefile.am, the .c files
 DVIPS="bbox bitmapenc color dopage dosection dospecial download dpicheck drawPS dviinput dvips emspecial finclude fontdef header hps loadfont output papersiz pprescan prescan repack resident scalewidth scanpage search skippage t1part tfmload unpack virtualfont writet1"
 
+# ---- source patches: patches/dvips/*.patch are applied to copies under
+# $OUT/patched (the vendored tree is never modified); a source that has a
+# patched copy is compiled from the copy, under its own object name.
+PL="$OUT/patched"; rm -rf "$PL"; mkdir -p "$PL"
+for p in "$REPO"/patches/dvips/*.patch; do
+  for f in $(sed -n 's|^+++ b/\([^[:space:]]*\).*|\1|p' "$p"); do
+    [ -f "$PL/$f" ] || cp "$DVK/$f" "$PL/$f"
+  done
+  patch -s -p1 -d "$PL" < "$p"
+done
+dvsrc() { if [ -f "$PL/$1.c" ]; then echo "$PL/$1.c"; else echo "$DVK/$1.c"; fi; }
+
 SRCS=()
 for f in $KPSE;  do SRCS+=("$TL/texk/kpathsea/$f.c"); done
-for f in $DVIPS; do SRCS+=("$DVK/$f.c"); done
+for f in $DVIPS; do SRCS+=("$(dvsrc "$f")"); done
 SRCS+=("$REPO/src/c/nosystem.c" "$REPO/src/c/nopopen.c")
 
 objname() { echo "$OBJ/$(basename "$(dirname "$1")")-$(basename "${1%.*}").o"; }
@@ -67,6 +95,7 @@ for src in "${SRCS[@]}"; do
   case "$src" in
     */texk/kpathsea/*) flags="-DHAVE_CONFIG_H -DMAKE_KPSE_DLL $INC_KPSE";;   # exposes kpathsea's internal API
     */texk/dvipsk/*) flags="-DHAVE_CONFIG_H -DUNIX -DKPATHSEA -DSHIFTLOWCHARS $INC_DVK";;
+    "$PL"/*) flags="-DHAVE_CONFIG_H -DUNIX -DKPATHSEA -DSHIFTLOWCHARS $TFDEFS $INC_DVK";;   # dvips.c, patched
     *) flags="";;
   esac
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
@@ -84,17 +113,22 @@ rm -f "$OBJ/libkpathsea.a"
 $EMAR rcs "$OBJ/libkpathsea.a" $(for f in $KPSE; do objname "$TL/texk/kpathsea/$f.c"; done)
 
 # Link options as for makeindex.mjs (build-texutils-wasm.sh).
-echo "==> linking dist/dvips.mjs"
+# --wrap=exit: exit() goes to dvips.c's __wrap_exit, which returns to
+# tf_dvips_prepare/tf_dvips_finish while they run and calls the real exit
+# otherwise. stackSave/stackRestore/stackAlloc are for a host that snapshots.
+echo "==> linking $DIST/dvips.mjs"
+mkdir -p "$DIST"
 $EMCC $OPT -o "$DIST/dvips.mjs" \
-  $(for f in $DVIPS; do objname "$DVK/$f.c"; done) "$(objname "$REPO/src/c/nosystem.c")" "$(objname "$REPO/src/c/nopopen.c")" "$OBJ/libkpathsea.a" \
+  $(for f in $DVIPS; do objname "$(dvsrc "$f")"; done) "$(objname "$REPO/src/c/nosystem.c")" "$(objname "$REPO/src/c/nopopen.c")" "$OBJ/libkpathsea.a" \
+  -Wl,--wrap=exit \
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createDvips \
   -sENVIRONMENT=web,worker,node \
   -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=16777216 -sMAXIMUM_MEMORY=2147483648 \
   -sSTACK_SIZE=1048576 \
   -sFILESYSTEM=1 -sFORCE_FILESYSTEM=1 \
   -sINVOKE_RUN=0 -sEXIT_RUNTIME=1 \
-  -sEXPORTED_FUNCTIONS=_main,_malloc,_free \
-  -sEXPORTED_RUNTIME_METHODS=FS,callMain,ENV,NODEFS,MEMFS,stringToNewUTF8,UTF8ToString,HEAPU8 \
+  -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_tf_dvips_prepare,_tf_dvips_finish \
+  -sEXPORTED_RUNTIME_METHODS=FS,callMain,ENV,NODEFS,MEMFS,stringToNewUTF8,UTF8ToString,HEAPU8,stackSave,stackRestore,stackAlloc \
   -sINCOMING_MODULE_JS_API=arguments,thisProgram,preRun,postRun,print,printErr,locateFile,wasmBinary,noInitialRun,onRuntimeInitialized,instantiateWasm,onExit,quit \
   -sERROR_ON_UNDEFINED_SYMBOLS=1 \
   -lnodefs.js \
