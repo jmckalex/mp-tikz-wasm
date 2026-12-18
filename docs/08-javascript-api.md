@@ -48,6 +48,8 @@ wrong.
 interface MetaPostOptions {
   bundles?: (BundleName | BundleSpec)[];
   bundleBaseUrl?: string;
+  texmfDir?: string;                  // Node: a texmf directory to mount at /texmf instead of bundles, read-only
+  texmfWritable?: boolean;            // ... writable instead: trusted build scripts only (docs/06 §6.1)
   ghostscript?: boolean;              // PostScript through Ghostscript; default: the 'ghostscript' bundle is in `bundles` (§4.3)
   ghostscriptBaseUrl?: string;        // where gs.mjs and gs.wasm are; default `ghostscript/` beside index.js
   ghostscriptPdfBaseUrl?: string;     // ps2pdf()'s Ghostscript, with pdfwrite; default `ghostscript-pdf/` beside index.js (§4.6)

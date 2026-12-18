@@ -82,7 +82,7 @@ that people will paste from the internet.
 | Arbitrary code execution | No `system()`, `popen()`, `fork()`, `execvp()` anywhere in `mplib.wasm`. Enforce with an `nm` check in CI (`docs/02` §5.3). |
 | `runscript` → JS | **Off by default.** Only active if the caller passes `runScript`. Document loudly that enabling it hands the document author a JS callback. Never `eval` the returned string yourself. |
 | `\write18` in TeX | `shell_escape=f` in the generated `texmf.cnf`, plus a runtime assert in `tex.wasm`. |
-| Filesystem escape | `find_file` is the only resolver, and it only walks configured roots. Reject `..` segments and absolute paths outside the roots. In Node, `--texmf` roots are explicit. |
+| Filesystem escape | `find_file` is the only resolver, and it only walks configured roots. Reject `..` segments and absolute paths outside the roots. In Node, `--texmf` roots are explicit. *As built (2026-12-18, three layers):* a document's MetaPost `write … to` follows `openout_any = p` as mpost's does, and so does TeX's `\openout` (docs/04 §4 for MetaPost); a caller-given name (jobName, `files` keys, makeindex's input, `-jobname`) must be relative and without `..` (docs/08 §2.1); and a `texmfDir` is mounted read-only, so a write through `/texmf` fails with EROFS whatever asked for it (docs/06 §6.1). |
 | Reading host files | Browser: MEMFS only, nothing to read. Node: NODEFS mount is explicitly scoped to the CWD; document it. |
 | Infinite loop | Worker + `timeoutMs` + `worker.terminate()`. There is no in-wasm interrupt. |
 | Memory exhaustion | `-sMAXIMUM_MEMORY`, `memoryLimitBytes`, and an allocation hook that aborts cleanly rather than growing forever. |

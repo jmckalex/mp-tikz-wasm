@@ -498,6 +498,44 @@ makeindex()'s input; the CLI's -jobname (message, exit 1). `'sub/doc'` stays.
   `sub/doc` test is the one that passes).
 - No wasm changes; dist's JavaScript only (core, auto, cli, new names.js).
 
+## `texmfDir` is mounted read-only (branch `path-readonly`, 2026-12-18: local, not pushed)
+
+The layer under `path-mp-write` and `path-names`: with `texmfDir`, `/texmf` is
+NODEFS made read-only in every module (`src/ts/vfs/readonly.ts`, applied in
+`installTexmf`). Every write through the mount fails with EROFS: create, open
+to write, truncate, mkdir, unlink, rmdir, rename, symlink, chmod, utime. The
+option `texmfWritable: true` mounts it writable as before, for trusted build
+scripts only. It is not the default, and no script here needs it. docs/06
+§6.1 covers this.
+
+- **Which scripts write through the mount?** I traced every `fs` write under
+  the tree with a Node `--import` hook, on scratch clones. **None** wrote
+  through the mount:
+  - Write the tree with Node's own `fs`, never through the mount:
+    make-formats (copies the .fmt files, writes ls-R), make-fontdb
+    (`luaotfload/`), smoke-tex (a format copy) and smoke-texutils (its own
+    tree).
+  - No writes to the tree at all: golden-xetex, smoke-dvisvgm, build-bundles,
+    golden-mp-write, and the CLI (`--texmf`, MetaPost, latex, pdf,
+    lualatex). The same holds for every call (run, latex, bibtex, makeindex,
+    dvips, lualatex fontspec, xelatex) on a texmfDir instance, and for the
+    api, ghostscript and names tests.
+  - Not run: smoke-wasm, which mounts the system TeX Live tree with raw
+    NODEFS and reads a fixed figure.
+  - The raw-NODEFS scripts (make-formats, golden-xetex, smoke-*) don't go
+    through `MetaPost`, so this change does not touch them.
+- **Bypass check.** On a scratch dist with names.ts switched off and the
+  released mplib.wasm (1c56b1ed…), so neither check above applies, the
+  probe-table rows that wrote into the host's tree with `texmfWritable: true`
+  (6 rows) write nothing on the read-only mount (0 rows).
+- **Tests:** test/e2e/texmf-readonly.test.ts, 4 tests:
+  - every write op is EROFS in mplib's module and in an engine's (through
+    `installTexmf`);
+  - reading still works;
+  - run, latex, bibtex, tikz and lualatex all work, with the tree unchanged;
+  - `texmfWritable` writes.
+  - Against the writable mount, 3 of the 4 fail.
+
 ## What happened in session 3 (2026-09-13)
 
 1. **Residual memory leak fixed** (patch 0012): TFM dimension nodes, the

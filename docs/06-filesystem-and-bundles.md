@@ -194,3 +194,27 @@ Remember MetaPost looks for **`mpost.map`** first (`docs/04` §4). Emit that nam
 * If a real `kpsewhich` is on `PATH` and `options.useSystemKpathsea` is set,
   shell out to it for misses. Off by default (it is a subprocess), but it turns
   the CLI into a genuine drop-in for users with TeX Live installed.
+
+### 6.1 `texmfDir` is mounted read-only
+
+*As built (branch `path-readonly`, 2026-12-18).* With `texmfDir` (Node; the
+CLI's `--texmf`), that directory is mounted at `/texmf` in every module:
+mplib's, and each engine's and utility's per run. The mount is NODEFS made
+read-only (`src/ts/vfs/readonly.ts`): every operation that would create,
+change or remove something through it fails with `EROFS` before Node's `fs` is
+asked. That covers creating, opening to write, truncating, mkdir, unlink,
+rmdir, rename, symlink, chmod and utime. Reading, listing and `stat()` are
+unchanged. It is the layer under the two checks that already keep writes out
+of the tree, which are MetaPost's and TeX's `openout_any = p` (docs/04 §4 for MetaPost) and
+the caller-given names (docs/08 §2.1). If either of those let a name through,
+the host's tree would still not change.
+
+Nothing that works needs to write there. A trace of every `fs` write under the
+tree, made by each script and test that mounts it (2026-12-18), found none
+through the mount. make-formats.mjs, make-fontdb.mjs and smoke-tex.mjs write
+their results into the tree with Node's own `fs`. The luaotfload and
+fontconfig caches live in `/texmf-var`, which is in memory.
+
+`texmfWritable: true` mounts it writable, as before. It is for a trusted build
+script that has to write through the mount, and never for documents from
+anyone else. No script in this repository needs it.
